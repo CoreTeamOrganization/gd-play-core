@@ -57,9 +57,10 @@ export function memoryFor(tool) {
     if (!m.learned.length && !m.notBugs.length) return '';
     const out = ['# What earlier runs of this game learned (on this computer)', ''];
     if (m.learned.length) {
-      out.push('How to play it, found out in earlier runs. Start from this instead of finding it out again, but check it: a new',
-        'version can change things. When something here turned out wrong, learn the right way.');
-      for (const x of m.learned) out.push(`- ${x.text}`);
+      out.push('How to play it, found out in earlier runs, oldest first. Start from this instead of finding it out again, but check',
+        'it: a new version can change things. When two lines disagree, the LATER one wins (it was learned after). When',
+        'something here turned out wrong, learn the right way.');
+      for (const x of m.learned) out.push(`- ${x.at ? `(${x.at}${x.version ? `, v${x.version}` : ''}) ` : ''}${x.text}`);
       out.push('');
     }
     if (m.notBugs.length) {
