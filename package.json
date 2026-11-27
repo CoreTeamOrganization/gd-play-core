@@ -1,0 +1,8 @@
+{
+  "name": "gd-play-core",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "How GD tools (QA Autopilot, Game Probe, Analytics Autopilot) play games on a phone with Claude.",
+  "engines": { "node": ">=20" }
+}
