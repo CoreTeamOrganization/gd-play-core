@@ -1,24 +1,111 @@
-// What a GD tool remembers about each game between runs, on this computer only:
-//   ~/.gd-tools/<tool>-memory/<pkg>.json   (tool: qa, probe, analytics)
+// What GD tools remember about each game between runs. ONE memory per game on each computer, shared by all tools, so
+// what QA Autopilot learned about a game also helps Analytics Autopilot and Game Probe, and the other way round:
+//   ~/.gd-tools/game-memory/<pkg>.json
 //   learned   what Claude found out about playing it (controls, what fills a bar, what unlocks later), from "learn"
-//   notBugs   things the tester said are not bugs (QA), so the next run does not log them again
+//   notBugs   things the tester said are not bugs (QA only), so the next QA run does not log them again
 // The next run of the same game gets these as a block in Claude's instructions. claude -p itself forgets everything.
+//
+// This repo is PUBLIC: it holds the memory CODE only. Game notes never go in here. They travel in each tool's zip
+// (game-memory/ in the tool, written by exportGames() at build time, read by mergeShipped() when the tool starts).
+// Older tool versions kept one memory per tool (~/.gd-tools/<tool>-memory/); those are merged in by themselves.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 const MAX = 40;
-const same = (a, b) => String(a).toLowerCase().replace(/\W+/g, ' ').trim() === String(b).toLowerCase().replace(/\W+/g, ' ').trim();
+const TOOLS = ['qa', 'probe', 'analytics'];
+const key = s => String(s).toLowerCase().replace(/\W+/g, ' ').trim();
+const same = (a, b) => key(a) === key(b);
 const today = () => new Date().toISOString().slice(0, 10);
+const root = () => process.env.GD_TOOLS_DIR || path.join(os.homedir(), '.gd-tools');
+const sharedDir = () => path.join(root(), 'game-memory');
+const safe = pkg => String(pkg).replace(/[^\w.-]/g, '_');
+const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+
+function writeJson(file, obj) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(`${file}.part`, JSON.stringify(obj, null, 2));
+  fs.renameSync(`${file}.part`, file);
+}
+
+// base + extra, no repeats (the later copy of a line is kept). extraFirst: extra is older (notes shipped in a zip), so
+// this computer's own notes stay after it and win.
+function mix(base = [], extra = [], f, extraFirst) {
+  const [older, newer] = extraFirst ? [extra, base] : [base, extra];
+  const out = [];
+  for (const x of [...older, ...newer]) {
+    const i = out.findIndex(y => same(y[f], x[f]));
+    if (i >= 0) out.splice(i, 1);
+    out.push(x);
+  }
+  return out.slice(-MAX);
+}
+
+// Merge one memory (an old per-tool file, or one shipped in a zip) into the shared one, once per version of it.
+function mergeIn(pkg, src, from, extraFirst) {
+  if (!src?.updated) return false;
+  const file = path.join(sharedDir(), `${safe(pkg)}.json`);
+  const m = { learned: [], notBugs: [], merged: {}, ...(readJson(file) || {}) };
+  if (m.merged?.[from] === src.updated) return false;
+  m.learned = mix(m.learned, src.learned || [], 'text', extraFirst);
+  m.notBugs = mix(m.notBugs, src.notBugs || [], 'title', extraFirst);
+  m.merged = { ...(m.merged || {}), [from]: src.updated };
+  m.updated ||= src.updated;
+  writeJson(file, m);
+  return true;
+}
+
+// The old per-tool memories of one game (an older tool version may still write there).
+function adoptOld(pkg) {
+  for (const t of TOOLS) {
+    const f = path.join(root(), `${t}-memory`, `${safe(pkg)}.json`);
+    const src = readJson(f);
+    if (src) { try { mergeIn(pkg, { ...src, learned: (src.learned || []).map(x => ({ tool: t, ...x })) }, `old-${t}`, false); } catch {} }
+  }
+}
+
+// Every game this computer has a memory for (shared or old per-tool).
+function allPkgs() {
+  const names = new Set();
+  for (const d of [sharedDir(), ...TOOLS.map(t => path.join(root(), `${t}-memory`))]) {
+    try { for (const n of fs.readdirSync(d)) if (n.endsWith('.json')) names.add(n.slice(0, -5)); } catch {}
+  }
+  return [...names];
+}
+
+// When a tool starts: merge the game notes that came in its zip (dir: the tool's game-memory/). Returns how many.
+export function mergeShipped(dir) {
+  let n = 0;
+  let names = [];
+  try { names = fs.readdirSync(dir).filter(x => x.endsWith('.json')); } catch { return 0; }
+  for (const x of names) {
+    try { if (mergeIn(x.slice(0, -5), readJson(path.join(dir, x)), 'shipped', true)) n++; } catch {}
+  }
+  return n;
+}
+
+// At build time: write every game this computer knows into dir (the tool's game-memory/), to ship in the zip.
+// Returns the package names written.
+export function exportGames(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const out = [];
+  for (const pkg of allPkgs()) {
+    adoptOld(pkg);
+    const m = readJson(path.join(sharedDir(), `${safe(pkg)}.json`));
+    if (!m || (!m.learned?.length && !m.notBugs?.length)) continue;
+    const { merged, ...keep } = m; // which files were merged is about this computer only
+    fs.writeFileSync(path.join(dir, `${safe(pkg)}.json`), JSON.stringify(keep, null, 2) + '\n');
+    out.push(pkg);
+  }
+  return out;
+}
 
 export function memoryFor(tool) {
-  const DIR = path.join(process.env.GD_TOOLS_DIR || path.join(os.homedir(), '.gd-tools'), `${tool}-memory`);
-  const file = pkg => path.join(DIR, `${String(pkg).replace(/[^\w.-]/g, '_')}.json`);
+  const file = pkg => path.join(sharedDir(), `${safe(pkg)}.json`);
 
   function readMemory(pkg) {
-    let m = null;
-    try { m = JSON.parse(fs.readFileSync(file(pkg), 'utf8')); } catch {}
-    return { learned: [], notBugs: [], ...(m || {}) };
+    try { adoptOld(pkg); } catch {}
+    return { learned: [], notBugs: [], ...(readJson(file(pkg)) || {}) };
   }
   function save(pkg, fn) {
     if (!pkg) return;
@@ -27,9 +114,7 @@ export function memoryFor(tool) {
     m.learned = m.learned.slice(-MAX);
     m.notBugs = m.notBugs.slice(-MAX);
     m.updated = new Date().toISOString();
-    fs.mkdirSync(DIR, { recursive: true });
-    fs.writeFileSync(`${file(pkg)}.part`, JSON.stringify(m, null, 2));
-    fs.renameSync(`${file(pkg)}.part`, file(pkg));
+    writeJson(file(pkg), m);
   }
 
   // items: strings or { text } (newest kept when the list is full).
@@ -39,7 +124,7 @@ export function memoryFor(tool) {
     save(pkg, m => {
       for (const text of list) {
         m.learned = m.learned.filter(x => !same(x.text, text));
-        m.learned.push({ text: text.slice(0, 300), version: version || null, at: today() });
+        m.learned.push({ text: text.slice(0, 300), version: version || null, at: today(), tool });
       }
     });
   }
@@ -51,11 +136,12 @@ export function memoryFor(tool) {
   }
   const forgetNotBug = (pkg, title) => save(pkg, m => { m.notBugs = m.notBugs.filter(x => !same(x.title, title)); });
 
-  // The block for Claude's instructions, or ''.
+  // The block for Claude's instructions, or ''. Not-bugs are for QA only (the other tools do not log bugs).
   function memoryBlock(pkg) {
     const m = readMemory(pkg);
-    if (!m.learned.length && !m.notBugs.length) return '';
-    const out = ['# What earlier runs of this game learned (on this computer)', ''];
+    const notBugs = tool === 'qa' ? m.notBugs : [];
+    if (!m.learned.length && !notBugs.length) return '';
+    const out = ['# What earlier runs of this game learned (on this computer, or shipped with the tool)', ''];
     if (m.learned.length) {
       out.push('How to play it, found out in earlier runs, oldest first. Start from this instead of finding it out again, but check',
         'it: a new version can change things. When two lines disagree, the LATER one wins (it was learned after). When',
@@ -63,9 +149,9 @@ export function memoryFor(tool) {
       for (const x of m.learned) out.push(`- ${x.at ? `(${x.at}${x.version ? `, v${x.version}` : ''}) ` : ''}${x.text}`);
       out.push('');
     }
-    if (m.notBugs.length) {
+    if (notBugs.length) {
       out.push('The tester said these are NOT bugs. Do not log them again (log it only if it is clearly worse than this):');
-      for (const x of m.notBugs) out.push(`- ${x.title}${x.why ? ` (tester: ${x.why})` : ''}`);
+      for (const x of notBugs) out.push(`- ${x.title}${x.why ? ` (tester: ${x.why})` : ''}`);
       out.push('');
     }
     return out.join('\n') + '\n';

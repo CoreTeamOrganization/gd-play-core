@@ -12,7 +12,7 @@ so a play fix or a new rule is made once, here, and every tool gets it.
 | `src/moves.js` | Play moves: `try`, drag batches that follow a moving object, drag arguments, wait until the screen settles |
 | `src/gametypes.js` | Kinds of game (level, mini games, makeover, simulation, runner, idle, hit / ragdoll) and how to play each |
 | `src/rules.js` | The play rules in every play prompt: dragging and throwing, learn the game first, learning the controls |
-| `src/memory.js` | What each tool remembers per game on the tester's computer (`~/.gd-tools/<tool>-memory/`) |
+| `src/memory.js` | What the tools remember per game, shared by all tools on a computer (`~/.gd-tools/game-memory/`). Code only: game notes ship in each tool's zip (`game-memory/`), never in this public repo |
 
 Not in it yet: iPhone control (each tool still has its own `ios.js`), and the command line of `act.js`.
 
