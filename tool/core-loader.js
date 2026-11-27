@@ -65,7 +65,14 @@ async function get(url, timeoutMs) {
 }
 
 // Returns { updated, sha } or { error }. Checks at most every maxAgeMs; never throws.
-export async function updateCore({ maxAgeMs = 10 * 60_000, timeoutMs = 15_000 } = {}) {
+// One check at a time: a Start pressed while the check from opening the tool still runs waits for that same check
+// (two at once wrote into the same temporary folder).
+let running = null;
+export function updateCore(opts) {
+  if (!running) running = checkAndDownload(opts).finally(() => { running = null; });
+  return running;
+}
+async function checkAndDownload({ maxAgeMs = 10 * 60_000, timeoutMs = 15_000 } = {}) {
   try {
     const cur = readJson(CURRENT) || {};
     if (cur.checkedAt && Date.now() - cur.checkedAt < maxAgeMs) return { updated: false, sha: cur.sha || null };

@@ -453,6 +453,22 @@ export function colourAt(img, x, y, r = 6) {
     }
   return [R / n, G / n, B / n];
 }
+// The main colour of a patch: the most common one, not the average (a bruised yellow body averages to brown, which
+// matched an orange sofa in Crazy Roommate).
+export function mainColour(img, x, y, r = 14) {
+  const buckets = new Map();
+  for (let yy = Math.max(0, Math.round(y - r)); yy <= Math.min(img.h - 1, Math.round(y + r)); yy += 2)
+    for (let xx = Math.max(0, Math.round(x - r)); xx <= Math.min(img.w - 1, Math.round(x + r)); xx += 2) {
+      const i = (yy * img.w + xx) * 4, c = [img.data[i], img.data[i + 1], img.data[i + 2]];
+      const k = (c[0] >> 5) * 64 + (c[1] >> 5) * 8 + (c[2] >> 5);
+      const b = buckets.get(k) || { n: 0, s: [0, 0, 0] };
+      b.n++; b.s[0] += c[0]; b.s[1] += c[1]; b.s[2] += c[2];
+      buckets.set(k, b);
+    }
+  let best = null;
+  for (const b of buckets.values()) if (!best || b.n > best.n) best = b;
+  return best ? best.s.map(v => v / best.n) : colourAt(img, x, y, r);
+}
 export function findColour(img, ref, { near = null, tol = 60, top = 0.12, bottom = 0.9 } = {}) {
   const step = Math.max(4, Math.round(img.w / 135)), cell = step * 8, pts = [], cells = new Map();
   for (let y = Math.floor(img.h * top); y < img.h * bottom; y += step)
@@ -475,3 +491,32 @@ export function findColour(img, ref, { near = null, tol = 60, top = 0.12, bottom
   if (around.length < 12) return null;
   return { x: around.reduce((s, p) => s + p[0], 0) / around.length, y: around.reduce((s, p) => s + p[1], 0) / around.length };
 }
+
+// Find a moving object: pixels of its colour that ALSO changed since an earlier screenshot (prev, any size). A sofa of
+// nearly the same colour does not move, so it drops out. near: where it was. Returns { x, y } or null.
+export function findMoving(img, prev, ref, { near = null, tol = 70, diff = 70, top = 0.12, bottom = 0.9, maxDist = 0.35 } = {}) {
+  const step = Math.max(4, Math.round(img.w / 135)), cell = step * 8, pts = [], cells = new Map();
+  const sx = prev.w / img.w, sy = prev.h / img.h;
+  for (let y = Math.floor(img.h * top); y < img.h * bottom; y += step)
+    for (let x = 0; x < img.w; x += step) {
+      const i = (y * img.w + x) * 4;
+      if (Math.abs(img.data[i] - ref[0]) + Math.abs(img.data[i + 1] - ref[1]) + Math.abs(img.data[i + 2] - ref[2]) > tol) continue;
+      const j = (Math.min(prev.h - 1, Math.round(y * sy)) * prev.w + Math.min(prev.w - 1, Math.round(x * sx))) * 4;
+      if (Math.abs(img.data[i] - prev.data[j]) + Math.abs(img.data[i + 1] - prev.data[j + 1]) + Math.abs(img.data[i + 2] - prev.data[j + 2]) < diff) continue;
+      if (near && Math.hypot(x - near[0], y - near[1]) > img.w * maxDist * 2) continue;
+      pts.push([x, y]);
+      const k = `${Math.floor(x / cell)},${Math.floor(y / cell)}`;
+      cells.set(k, (cells.get(k) || 0) + 1);
+    }
+  let best = null;
+  for (const [k, c] of cells) {
+    const [cx, cy] = k.split(',').map(v => (Number(v) + 0.5) * cell);
+    const score = c - (near ? Math.hypot(cx - near[0], cy - near[1]) / (img.w * 0.25) * 4 : 0);
+    if (!best || score > best.score) best = { cx, cy, score };
+  }
+  if (!best) return null;
+  const around = pts.filter(([x, y]) => Math.hypot(x - best.cx, y - best.cy) < cell * 2);
+  if (around.length < 8) return null;
+  return { x: around.reduce((t, p) => t + p[0], 0) / around.length, y: around.reduce((t, p) => t + p[1], 0) / around.length };
+}
+

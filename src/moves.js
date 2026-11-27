@@ -2,7 +2,7 @@
 //   grab() -> { w, h, data (RGBA) }   tap(x, y)   rapid(x, y, n)   swipe(x1, y1, x2, y2, ms)   hold(x1, y1, x2, y2, ms)
 //   path(points, ms, maxStepPx, { fling })
 // Coordinates are screen pixels. Changing a move here changes it in all tools at their next start (see README).
-import { signature, changedShare, sheet, colourAt, findColour } from './shot.js';
+import { signature, changedShare, sheet, colourAt, mainColour, findColour, findMoving } from './shot.js';
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 const pct = r => `${Math.round(r * 100)}%`;
@@ -44,30 +44,62 @@ export async function tryInputs(P, { x, y, x2, y2 }) {
 // the colour under the first point, and the whole path moves with it: a ragdoll gets up and walks away between
 // throws, so a batch from one fixed spot grabs empty floor (Crazy Roommate: the KO bar went from stuck at 14% to 52%
 // in three batches once batches followed him).
-export async function dragBatch(P, pts, { ms, fling = false, times = 1, stepPx = 40, w, h }) {
-  let ref = null, at = pts[0], followed = 0;
-  if (times > 1) { try { ref = colourAt(await P.grab(), pts[0][0], pts[0][1]); } catch {} }
-  for (let i = 0; i < times; i++) {
+// aimImg: the screenshot Claude aimed on ({ w, h, data }, any size). Claude's screenshot is 5 to 20 s old when the move
+// runs and a character keeps walking, so a throw or batch first finds the colour under the first point again in a
+// fresh screenshot and starts there.
+export async function dragBatch(P, pts, { ms, fling = false, times = 1, stepPx = 40, w, h, aimImg = null }) {
+  const shift = (p0, p) => pts.map(([x, y]) => [Math.min(w - 1, Math.max(0, x + p.x - p0[0])), Math.min(h - 1, Math.max(0, y + p.y - p0[1]))]);
+  const near = (a, b) => Math.hypot(a.x - b[0], a.y - b[1]) < w * 0.3;
+  let aimRef = null, aimed = false;
+  if (aimImg && (fling || times > 1)) {
+    try { aimRef = mainColour(aimImg, pts[0][0] * aimImg.w / w, pts[0][1] * aimImg.h / h, 8); } catch {}
+  }
+  if (times <= 1) {
     let path = pts;
-    if (i) {
-      await sleep(fling ? 800 : 400); // the object lands before the next repeat
-      if (ref) {
-        try {
-          const p = findColour(await P.grab(), ref, { near: at });
-          if (p) {
-            const dx = p.x - pts[0][0], dy = p.y - pts[0][1];
-            path = pts.map(([x, y]) => [Math.min(w - 1, Math.max(0, x + dx)), Math.min(h - 1, Math.max(0, y + dy))]);
-            at = [p.x, p.y];
-            followed++;
-          }
-        } catch {}
-      }
-    }
+    if (aimRef) { try { const p = findMoving(await P.grab(), aimImg, aimRef, { near: pts[0] }); if (p && near(p, pts[0])) { path = shift(pts[0], p); aimed = true; } } catch {} }
     await P.path(path, ms, fling ? Infinity : stepPx, { fling });
+    return { followed: 0, said: aimed ? 'Aimed at where the object was found just before the move (by its colour).' : null };
+  }
+  // Did a throw grab anything? The spot under the finger changes when the object leaves it. A first throw that grabbed
+  // nothing means the colour under it is the floor, not the object: following that colour wastes the whole batch
+  // (Crazy Roommate: batches of 8 gave either +20 to 30% or exactly 0).
+  const moved = (pre, post, [x, y]) => {
+    const a = colourAt(pre, x, y, 10), b = colourAt(post, x, y, 10);
+    return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) > 45;
+  };
+  let pre = await P.grab();
+  let path = pts, at = pts[0];
+  if (aimRef) {
+    // Only where his colour AND the screen changed since Claude's screenshot: a still sofa of the same colour drops out.
+    // Not found: he has not moved, so Claude's point is still right.
+    const p = findMoving(pre, aimImg, aimRef, { near: pts[0] });
+    if (p && near(p, pts[0])) { path = shift(pts[0], p); at = [p.x, p.y]; aimed = true; }
+  }
+  const ref = aimRef || mainColour(pre, path[0][0], path[0][1], 8);
+  let followed = 0, hits = 0, misses = 0, done = 0, stop = null;
+  for (let i = 0; i < times; i++) {
+    await P.path(path, ms, fling ? Infinity : stepPx, { fling });
+    done++;
+    await sleep(fling ? 800 : 400); // the object lands before the next repeat
+    const post = await P.grab();
+    if (moved(pre, post, path[0])) { hits++; misses = 0; }
+    else {
+      misses++;
+      if (i === 0) { stop = 'the first one grabbed nothing (the screen under your first point did not change), so the batch stopped: start ON the object, in the middle of its body'; break; }
+      if (misses >= 2) { stop = 'two in a row grabbed nothing, so the batch stopped: look where the object is now and start there'; break; }
+    }
+    if (i === times - 1) break;
+    const p = findMoving(post, pre, ref, { near: at }); // not the plain colour: a sofa of his colour sits next to him
+    if (p && near(p, at)) {
+      path = shift(pts[0], p);
+      at = [p.x, p.y];
+      followed++;
+    }
+    pre = post;
   }
   return {
-    followed,
-    said: times > 1 ? `Batch of ${times}: ${followed} of the ${times - 1} after the first were aimed at where the object was found again (by its colour); the rest from your first spot.` : null,
+    followed, hits, done,
+    said: `Batch: ${done} of ${times} done, ${hits} grabbed the object${aimed ? ', the first aimed where it was just before' : ''}${followed ? `, ${followed} aimed where it was found again (by its colour)` : ''}.${stop ? ` ${stop[0].toUpperCase()}${stop.slice(1)}.` : ''}`,
   };
 }
 
