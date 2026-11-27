@@ -61,6 +61,6 @@ ${tool === 'qa' ? STUCK.qa : STUCK.note}
   learn "The fist button does nothing until a second weapon is bought."
   learn "Level end: Level Complete, 100 coins, 2x Claim is a rewarded ad, No thanks skips it."
   The next run of this game starts with what you learned. Learn controls, what fills or unlocks what, rewards and
-  prices, where things are${tool === 'qa' ? '; not bugs' : ''}.
+  prices, where things are${tool === 'qa' ? '; not bugs' : tool === 'analytics' ? ', and which action fires which event' : ''}.
 `;
 }
