@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
 
 const CORE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const toolDir = path.resolve(process.argv[2] || '');
@@ -19,7 +20,9 @@ fs.cpSync(path.join(CORE, 'src'), path.join(bundled, 'src'), { recursive: true }
 const core = JSON.parse(fs.readFileSync(path.join(CORE, 'core.json'), 'utf8'));
 let sha = null;
 try { sha = fs.readFileSync(path.join(CORE, '.git', fs.readFileSync(path.join(CORE, '.git', 'HEAD'), 'utf8').trim().replace(/^ref: /, '')), 'utf8').trim(); } catch {}
-fs.writeFileSync(path.join(bundled, 'core.json'), JSON.stringify({ ...core, sha }, null, 2) + '\n');
+let date = null;
+try { date = execFileSync('git', ['log', '-1', '--format=%cI'], { cwd: CORE }).toString().trim(); } catch {}
+fs.writeFileSync(path.join(bundled, 'core.json'), JSON.stringify({ ...core, sha, date }, null, 2) + '\n');
 fs.copyFileSync(path.join(CORE, 'tool', 'core-loader.js'), path.join(toolDir, 'src', 'play-core.js'));
 
 for (const [shim, mod] of Object.entries(cfg.shims || {})) {

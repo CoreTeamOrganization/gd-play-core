@@ -24,16 +24,21 @@ const BUNDLED = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'c
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const fits = dir => !!dir && readJson(path.join(dir, 'core.json'))?.api === API && fs.existsSync(path.join(dir, 'src', 'index.js'));
 
+// The newer of the downloaded and the bundled core (by commit date): a new tool release brings a newer bundled core
+// than an old download.
+const when = d => Date.parse(d || '') || 0;
 export function coreDir() {
   if (fits(process.env.GD_PLAY_CORE_DIR)) return process.env.GD_PLAY_CORE_DIR;
   const cur = readJson(CURRENT);
-  if (cur && fits(cur.dir)) return cur.dir;
+  const bundledDate = readJson(path.join(BUNDLED, 'core.json'))?.date;
+  if (cur && fits(cur.dir) && (!fits(BUNDLED) || when(cur.date) >= when(bundledDate))) return cur.dir;
   return BUNDLED;
 }
 export function coreInfo() {
   const dir = coreDir();
   const c = readJson(path.join(dir, 'core.json')) || {};
-  return { dir, version: c.version || '?', sha: (readJson(CURRENT)?.dir === dir ? readJson(CURRENT).sha : null) || c.sha || 'bundled', bundled: dir === BUNDLED };
+  const cur = readJson(CURRENT);
+  return { dir, version: c.version || '?', sha: (cur?.dir === dir ? cur.sha : null) || c.sha || 'bundled', date: (cur?.dir === dir ? cur.date : null) || c.date || null, bundled: dir === BUNDLED };
 }
 export const load = file => import(pathToFileURL(path.join(coreDir(), 'src', file)).href);
 
@@ -76,11 +81,12 @@ async function checkAndDownload({ maxAgeMs = 10 * 60_000, timeoutMs = 15_000 } =
   try {
     const cur = readJson(CURRENT) || {};
     if (cur.checkedAt && Date.now() - cur.checkedAt < maxAgeMs) return { updated: false, sha: cur.sha || null };
-    const sha = (await (await get(`https://api.github.com/repos/${REPO}/commits/${BRANCH}`, timeoutMs)).json()).sha;
+    const commit = await (await get(`https://api.github.com/repos/${REPO}/commits/${BRANCH}`, timeoutMs)).json();
+    const sha = commit.sha, date = commit.commit?.committer?.date || null;
     if (!/^[0-9a-f]{40}$/.test(sha || '')) throw new Error('no commit id from GitHub');
     fs.mkdirSync(HOME, { recursive: true });
     const save = extra => fs.writeFileSync(CURRENT, JSON.stringify({ ...cur, ...extra, checkedAt: Date.now() }, null, 2));
-    if (cur.sha === sha && fits(cur.dir)) { save({}); return { updated: false, sha }; }
+    if (cur.sha === sha && fits(cur.dir)) { save({ date: cur.date || date }); return { updated: false, sha }; }
     const gz = Buffer.from(await (await get(`https://codeload.github.com/${REPO}/tar.gz/${sha}`, timeoutMs * 2)).arrayBuffer());
     const tmp = path.join(HOME, `.${sha}-${process.pid}`);
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -91,7 +97,7 @@ async function checkAndDownload({ maxAgeMs = 10 * 60_000, timeoutMs = 15_000 } =
     const dir = path.join(HOME, sha);
     fs.rmSync(dir, { recursive: true, force: true });
     fs.renameSync(tmp, dir);
-    save({ sha, dir });
+    save({ sha, dir, date });
     // Keep the newest 3 versions (a running test may still use an older one).
     const old = fs.readdirSync(HOME).filter(n => /^[0-9a-f]{40}$/.test(n) && n !== sha)
       .map(n => ({ n, t: fs.statSync(path.join(HOME, n)).mtimeMs })).sort((a, b) => b.t - a.t).slice(2);
