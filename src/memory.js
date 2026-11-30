@@ -49,6 +49,8 @@ function mergeIn(pkg, src, from, extraFirst) {
   if (m.merged?.[from] === src.updated) return false;
   m.learned = mix(m.learned, src.learned || [], 'text', extraFirst);
   m.notBugs = mix(m.notBugs, src.notBugs || [], 'title', extraFirst);
+  m.ads = mix(m.ads || [], src.ads || [], 'k', extraFirst);
+  m.events = mix(m.events || [], src.events || [], 'k', extraFirst);
   if (src.name && !m.name) m.name = src.name;
   if (src.type && (!m.type || extraFirst === false)) m.type = src.type;
   m.merged = { ...(m.merged || {}), [from]: src.updated };
@@ -94,7 +96,7 @@ export function exportGames(dir) {
   for (const pkg of allPkgs()) {
     adoptOld(pkg);
     const m = readJson(path.join(sharedDir(), `${safe(pkg)}.json`));
-    if (!m || (!m.learned?.length && !m.notBugs?.length)) continue;
+    if (!m || (!m.learned?.length && !m.notBugs?.length && !m.ads?.length && !m.events?.length)) continue;
     const { merged, ...keep } = m; // which files were merged is about this computer only
     fs.writeFileSync(path.join(dir, `${safe(pkg)}.json`), JSON.stringify(keep, null, 2) + '\n');
     out.push(pkg);
@@ -109,8 +111,8 @@ export function knownGames() {
   for (const pkg of allPkgs()) {
     try { adoptOld(pkg); } catch {}
     const m = readJson(path.join(sharedDir(), `${safe(pkg)}.json`));
-    if (!m || !m.learned?.length) continue;
-    out.push({ pkg, name: m.name || null, type: m.type || null, notes: m.learned.length, updated: m.updated || null });
+    if (!m || (!m.learned?.length && !m.ads?.length)) continue;
+    out.push({ pkg, name: m.name || null, type: m.type || null, notes: m.learned?.length || 0, ads: m.ads?.length || 0, events: m.events?.length || 0, updated: m.updated || null });
   }
   return out.sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
 }
@@ -154,7 +156,7 @@ export function memoryFor(tool) {
 
   function readMemory(pkg) {
     try { adoptOld(pkg); } catch {}
-    return { learned: [], notBugs: [], ...(readJson(file(pkg)) || {}) };
+    return { learned: [], notBugs: [], ads: [], events: [], ...(readJson(file(pkg)) || {}) };
   }
   function save(pkg, fn) {
     if (!pkg) return;
@@ -162,6 +164,8 @@ export function memoryFor(tool) {
     fn(m);
     m.learned = m.learned.slice(-MAX);
     m.notBugs = m.notBugs.slice(-MAX);
+    m.ads = m.ads.slice(-MAX);
+    m.events = m.events.slice(-MAX);
     m.updated = new Date().toISOString();
     writeJson(file(pkg), m);
   }
@@ -188,19 +192,59 @@ export function memoryFor(tool) {
     if (!pkg || (!name && !type)) return;
     save(pkg, m => { if (name) m.name = String(name).slice(0, 100); if (type) m.type = String(type).slice(0, 40); });
   }
+  // The ad map (Analytics Autopilot, from the ad SDK logs of a test): [{ type, placement, trigger, count }]. type:
+  // interstitial, rewarded, banner, appopen. trigger: what was on screen or done just before it showed. A newer test
+  // replaces an older line of the same ad and placement, but keeps the old trigger when the new one has none.
+  function rememberAds(pkg, ads, version) {
+    const list = (ads || []).filter(a => a?.type);
+    if (!list.length) return;
+    save(pkg, m => {
+      for (const a of list) {
+        const k = `${a.type} ${a.placement || ''}`.trim();
+        const old = m.ads.find(x => same(x.k, k));
+        m.ads = m.ads.filter(x => !same(x.k, k));
+        m.ads.push({ k, type: String(a.type).slice(0, 20), placement: a.placement ? String(a.placement).slice(0, 80) : null,
+          trigger: String(a.trigger || old?.trigger || '').slice(0, 200) || null, count: Number(a.count) || 0, version: version || null, at: today() });
+      }
+    });
+  }
+  // Events and what fires them (Analytics Autopilot): [{ name, trigger }], same rules as rememberAds.
+  function rememberEvents(pkg, events, version) {
+    const list = (events || []).filter(e => e?.name);
+    if (!list.length) return;
+    save(pkg, m => {
+      for (const e of list) {
+        const k = String(e.name).slice(0, 80);
+        const old = m.events.find(x => same(x.k, k));
+        m.events = m.events.filter(x => !same(x.k, k));
+        m.events.push({ k, name: k, trigger: String(e.trigger || old?.trigger || '').slice(0, 200) || null, version: version || null, at: today() });
+      }
+    });
+  }
   const forgetNotBug = (pkg, title) => save(pkg, m => { m.notBugs = m.notBugs.filter(x => !same(x.title, title)); });
 
   // The block for Claude's instructions, or ''. Not-bugs are for QA only (the other tools do not log bugs).
   function memoryBlock(pkg) {
     const m = readMemory(pkg);
     const notBugs = tool === 'qa' ? m.notBugs : [];
-    if (!m.learned.length && !notBugs.length) return '';
+    if (!m.learned.length && !notBugs.length && !m.ads.length && !m.events.length) return '';
     const out = ['# What earlier runs of this game learned (on this computer, or shipped with the tool)', ''];
     if (m.learned.length) {
       out.push('How to play it, found out in earlier runs, oldest first. Start from this instead of finding it out again, but check',
         'it: a new version can change things. When two lines disagree, the LATER one wins (it was learned after). When',
         'something here turned out wrong, learn the right way.');
       for (const x of m.learned) out.push(`- ${x.at ? `(${x.at}${x.version ? `, v${x.version}` : ''}) ` : ''}${x.text}`);
+      out.push('');
+    }
+    if (m.ads.length) {
+      out.push('Ads seen in earlier tests (from the ad SDK logs), with what came just before each. Use it to reach each ad',
+        'quickly; an ad that no longer shows where it used to may be a change in this build:');
+      for (const a of m.ads) out.push(`- ${a.type}${a.placement ? `, placement ${a.placement}` : ''}${a.trigger ? `: ${a.trigger}` : ''}${a.at ? ` (${a.at}${a.version ? `, v${a.version}` : ''})` : ''}`);
+      out.push('');
+    }
+    if (m.events.length) {
+      out.push('Events seen in earlier tests and what fired them:');
+      for (const e of m.events) out.push(`- ${e.name}${e.trigger ? `: ${e.trigger}` : ''}`);
       out.push('');
     }
     if (notBugs.length) {
@@ -211,5 +255,5 @@ export function memoryFor(tool) {
     return out.join('\n') + '\n';
   }
 
-  return { readMemory, rememberLearned, rememberNotBug, forgetNotBug, rememberGame, memoryBlock };
+  return { readMemory, rememberLearned, rememberNotBug, forgetNotBug, rememberGame, rememberAds, rememberEvents, memoryBlock };
 }
