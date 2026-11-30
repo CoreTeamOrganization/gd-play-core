@@ -49,6 +49,8 @@ function mergeIn(pkg, src, from, extraFirst) {
   if (m.merged?.[from] === src.updated) return false;
   m.learned = mix(m.learned, src.learned || [], 'text', extraFirst);
   m.notBugs = mix(m.notBugs, src.notBugs || [], 'title', extraFirst);
+  if (src.name && !m.name) m.name = src.name;
+  if (src.type && (!m.type || extraFirst === false)) m.type = src.type;
   m.merged = { ...(m.merged || {}), [from]: src.updated };
   m.updated ||= src.updated;
   writeJson(file, m);
@@ -68,7 +70,7 @@ function adoptOld(pkg) {
 function allPkgs() {
   const names = new Set();
   for (const d of [sharedDir(), ...TOOLS.map(t => path.join(root(), `${t}-memory`))]) {
-    try { for (const n of fs.readdirSync(d)) if (n.endsWith('.json')) names.add(n.slice(0, -5)); } catch {}
+    try { for (const n of fs.readdirSync(d)) if (n.endsWith('.json') && !n.startsWith('.')) names.add(n.slice(0, -5)); } catch {}
   }
   return [...names];
 }
@@ -77,7 +79,7 @@ function allPkgs() {
 export function mergeShipped(dir) {
   let n = 0;
   let names = [];
-  try { names = fs.readdirSync(dir).filter(x => x.endsWith('.json')); } catch { return 0; }
+  try { names = fs.readdirSync(dir).filter(x => x.endsWith('.json') && x !== 'source.json'); } catch { return 0; }
   for (const x of names) {
     try { if (mergeIn(x.slice(0, -5), readJson(path.join(dir, x)), 'shipped', true)) n++; } catch {}
   }
@@ -98,6 +100,53 @@ export function exportGames(dir) {
     out.push(pkg);
   }
   return out;
+}
+
+// The games this computer has a memory for, for a "Known games" list and to fill in the genre:
+// [{ pkg, name, type, notes }], newest first.
+export function knownGames() {
+  const out = [];
+  for (const pkg of allPkgs()) {
+    try { adoptOld(pkg); } catch {}
+    const m = readJson(path.join(sharedDir(), `${safe(pkg)}.json`));
+    if (!m || !m.learned?.length) continue;
+    out.push({ pkg, name: m.name || null, type: m.type || null, notes: m.learned.length, updated: m.updated || null });
+  }
+  return out.sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
+}
+export const knownGame = pkg => knownGames().find(g => g.pkg === safe(pkg)) || null;
+
+// Game memory from a link (the tools' private Drive file: { updated, games: { pkg: memory } }), merged like a zip's
+// notes. The link lives in each tool (game-memory/source.json), never in this public repo. Checks at most every
+// maxAgeMs; never throws. Returns { merged } or { error }.
+export async function updateMemory(url, { maxAgeMs = 10 * 60_000, timeoutMs = 15_000 } = {}) {
+  if (!url) return { merged: 0 };
+  const drive = String(url).match(/drive\.google\.com\/(?:file\/d\/|open\?id=)([\w-]{20,})/);
+  if (drive) url = `https://drive.google.com/uc?export=download&id=${drive[1]}`; // a Drive share link: the file itself
+  const stamp = path.join(sharedDir(), '.download.json');
+  try {
+    const last = readJson(stamp) || {};
+    if (last.url === url && last.checkedAt && Date.now() - last.checkedAt < maxAgeMs) return { merged: 0 };
+    const r = await fetch(url, { headers: { 'User-Agent': 'gd-tools' }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!r.ok) throw new Error(`${r.status} from the memory link`);
+    const bundle = JSON.parse(await r.text());
+    let merged = 0;
+    for (const [pkg, m] of Object.entries(bundle?.games || {})) { try { if (mergeIn(pkg, m, 'shipped', true)) merged++; } catch {} }
+    writeJson(stamp, { url, checkedAt: Date.now(), updated: bundle?.updated || null });
+    return { merged };
+  } catch (e) {
+    return { merged: 0, error: e.message };
+  }
+}
+
+// All game files in dir as one bundle (what goes on Drive).
+export function bundleOf(dir) {
+  const games = {};
+  let names = [];
+  try { names = fs.readdirSync(dir).filter(x => x.endsWith('.json') && !x.startsWith('.') && x !== 'source.json'); } catch {}
+  for (const x of names) { const m = readJson(path.join(dir, x)); if (m?.learned) games[x.slice(0, -5)] = m; }
+  const updated = Object.values(games).map(m => m.updated || '').sort().at(-1) || null;
+  return { updated, games };
 }
 
 export function memoryFor(tool) {
@@ -134,6 +183,11 @@ export function memoryFor(tool) {
       m.notBugs.push({ title: String(bug.title).slice(0, 200), why: String(why || '').slice(0, 300), version: version || null, at: today() });
     });
   }
+  // The game's name and genre (the genre the tester picked or the tool found), so the next run of any tool fills it in.
+  function rememberGame(pkg, { name, type } = {}) {
+    if (!pkg || (!name && !type)) return;
+    save(pkg, m => { if (name) m.name = String(name).slice(0, 100); if (type) m.type = String(type).slice(0, 40); });
+  }
   const forgetNotBug = (pkg, title) => save(pkg, m => { m.notBugs = m.notBugs.filter(x => !same(x.title, title)); });
 
   // The block for Claude's instructions, or ''. Not-bugs are for QA only (the other tools do not log bugs).
@@ -157,5 +211,5 @@ export function memoryFor(tool) {
     return out.join('\n') + '\n';
   }
 
-  return { readMemory, rememberLearned, rememberNotBug, forgetNotBug, memoryBlock };
+  return { readMemory, rememberLearned, rememberNotBug, forgetNotBug, rememberGame, memoryBlock };
 }

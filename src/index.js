@@ -4,4 +4,4 @@ export * as shot from './shot.js';
 export * as moves from './moves.js';
 export * as gametypes from './gametypes.js';
 export * as rules from './rules.js';
-export { memoryFor, mergeShipped, exportGames } from './memory.js';
+export { memoryFor, mergeShipped, exportGames, knownGames, knownGame, updateMemory, bundleOf } from './memory.js';
