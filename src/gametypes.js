@@ -161,7 +161,8 @@ bar; coins buy more weapons). There is no losing: every level ends with a KO.
   drag only sets him down and does nothing. Short fast flings (fling 120) into walls hit hardest. Throw from where he
   stands now (look at the screenshot first: he moves around).
 - Throw fast: never waituntil or wait after a throw, the next move's screenshot shows the result. Once a throw from a
-  spot works, throw in batches: drag ... fling times=8 throws 8 times as ONE move, and the tool finds him again
+  spot works, throw in big batches: drag ... fling times=15 throws 15 times as ONE move (up to 20; it stops by itself
+  after 2 misses in a row), and the tool finds him again
   before each throw (by the colour under your first point, so start ON his body, not his outline). Look where he is
   before each batch and start there.
 - Taps often only make him react, without filling the bar: check the bar before and after, and use what fills it.

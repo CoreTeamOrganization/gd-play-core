@@ -80,7 +80,7 @@ export async function dragBatch(P, pts, { ms, fling = false, times = 1, stepPx =
   for (let i = 0; i < times; i++) {
     await P.path(path, ms, fling ? Infinity : stepPx, { fling });
     done++;
-    await sleep(fling ? 800 : 400); // the object lands before the next repeat
+    await sleep(fling ? 550 : 400); // the object lands before the next repeat (800 ms was slow: a ragdoll is grabbable sooner)
     const post = await P.grab();
     if (moved(pre, post, path[0])) { hits++; misses = 0; }
     else {
@@ -257,7 +257,7 @@ export function parseDrag(rest, { w, h }) {
   const clamp01 = q => Math.max(0, Math.min(1, q));
   const fling = rest.some(a => /^fling$/i.test(a));
   const timesArg = rest.find(a => /^times=\d+$/i.test(a));
-  const times = timesArg ? Math.min(8, Math.max(1, Number(timesArg.slice(6)))) : 1;
+  const times = timesArg ? Math.min(20, Math.max(1, Number(timesArg.slice(6)))) : 1;
   let args = rest.filter(a => !/^fling$/i.test(a) && a !== timesArg);
   let tip = null;
   const ti = args.findIndex(a => /^tip$/i.test(a));
