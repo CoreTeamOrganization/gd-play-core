@@ -1,6 +1,6 @@
 // Play moves shared by every GD tool. Each takes P, the tool's phone (Android or iPhone), with:
 //   grab() -> { w, h, data (RGBA) }   tap(x, y)   rapid(x, y, n)   swipe(x1, y1, x2, y2, ms)   hold(x1, y1, x2, y2, ms)
-//   path(points, ms, maxStepPx, { fling })
+//   path(points, ms, maxStepPx, { fling })   down(x, y) move(x, y) up(x, y) (one finger held across calls; Android)
 // Coordinates are screen pixels. Changing a move here changes it in all tools at their next start (see README).
 import { signature, changedShare, sheet, colourAt, mainColour, findColour, findMoving } from './shot.js';
 
@@ -100,6 +100,153 @@ export async function dragBatch(P, pts, { ms, fling = false, times = 1, stepPx =
   return {
     followed, hits, done,
     said: `Batch: ${done} of ${times} done, ${hits} grabbed the object${aimed ? ', the first aimed where it was just before' : ''}${followed ? `, ${followed} aimed where it was found again (by its colour)` : ''}.${stop ? ` ${stop[0].toUpperCase()}${stop.slice(1)}.` : ''}`,
+  };
+}
+
+// Where a colour is now, near where it should be: the densest patch of that colour within `radius` px of `near`.
+// For aim, where the whole view turns, so "changed since" (findMoving) does not single the target out.
+function findNear(img, ref, near, radius, tol = 55) {
+  const step = Math.max(3, Math.round(img.w / 180)), cell = step * 6, pts = [], cells = new Map();
+  const [x0, x1] = [Math.max(0, near[0] - radius), Math.min(img.w - 1, near[0] + radius)];
+  const [y0, y1] = [Math.max(0, near[1] - radius), Math.min(img.h - 1, near[1] + radius)];
+  for (let y = Math.floor(y0); y <= y1; y += step)
+    for (let x = Math.floor(x0); x <= x1; x += step) {
+      const i = (y * img.w + x) * 4;
+      if (Math.abs(img.data[i] - ref[0]) + Math.abs(img.data[i + 1] - ref[1]) + Math.abs(img.data[i + 2] - ref[2]) > tol) continue;
+      pts.push([x, y]);
+      const k = `${Math.floor(x / cell)},${Math.floor(y / cell)}`;
+      cells.set(k, (cells.get(k) || 0) + 1);
+    }
+  let best = null;
+  for (const [k, c] of cells) {
+    const [cx, cy] = k.split(',').map(v => (Number(v) + 0.5) * cell);
+    const score = c - Math.hypot(cx - near[0], cy - near[1]) / radius * 6;
+    if (!best || score > best.score) best = { cx, cy, score };
+  }
+  if (!best) return null;
+  const around = pts.filter(([x, y]) => Math.hypot(x - best.cx, y - best.cy) < cell * 1.5);
+  if (around.length < 5) return null;
+  return [around.reduce((s, p) => s + p[0], 0) / around.length, around.reduce((s, p) => s + p[1], 0) / around.length];
+}
+
+// aim: shooters and bows where you press (an aim button, or anywhere), drag to turn the view so the target comes under
+// a fixed crosshair, and release to fire. Claude's screenshot is 5 to 20 s old and a walking enemy is gone by then
+// (a third-person shooter: swipes to aim, then a hold to fire, always hit the empty wall where the enemy had been). Here the
+// finger stays down while the move looks about once a second and moves the finger until the target is on the
+// crosshair, then releases.
+// Where the target is: how far the whole view shifted (a band of the picture, matched shift by shift) moves it along;
+// then its colour, looked for only close to there, corrects for the enemy walking. Colour alone locked onto things
+// that do not turn with the view (the player's own character at the screen edge), and the view keeps sliding a moment
+// after the finger stops, so each look waits for it to settle.
+// How far the view turns per finger pixel (and which way) differs per game and aim speed: measured on the way.
+// button, target, cross: [x, y] pixels. aimImg: the screenshot Claude aimed on. minHoldMs: a bow needs time to draw.
+const REG_W = 135;
+function greyBand(img, top = 0.2, bottom = 0.52) { // below the top bar (health, ammo), above the player and buttons
+  const s = img.w / REG_W, W = REG_W, y0 = Math.floor(img.h * top / s), y1 = Math.floor(img.h * bottom / s), H = y1 - y0;
+  const g = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (Math.min(img.h - 1, Math.round((y + y0) * s)) * img.w + Math.min(img.w - 1, Math.round(x * s))) * 4;
+    g[y * W + x] = img.data[i] * 0.3 + img.data[i + 1] * 0.59 + img.data[i + 2] * 0.11;
+  }
+  return { g, W, H, s };
+}
+// How far the picture moved from a to b, in screen pixels [dx, dy]; null when no shift fits clearly.
+function viewShift(a, b, maxX = 60, maxY = 25) {
+  const { W, H, s } = a;
+  let best = null, second = Infinity;
+  for (let dy = -maxY; dy <= maxY; dy++) for (let dx = -maxX; dx <= maxX; dx++) {
+    let sum = 0, n = 0;
+    for (let y = Math.max(0, -dy); y < Math.min(H, H - dy); y += 2) for (let x = Math.max(0, -dx); x < Math.min(W, W - dx); x += 2) {
+      sum += Math.abs(a.g[y * W + x] - b.g[(y + dy) * W + x + dx]); n++;
+    }
+    if (n < (W * H) / 16) continue;
+    const c = sum / n;
+    if (!best || c < best.c) { if (best) second = best.c; best = { c, dx, dy }; } else if (c < second) second = c;
+  }
+  if (!best || best.c > 40) return null;
+  // Finer than one cell (8 px on a 1080 px screen): a parabola through the costs either side of the best shift.
+  const cost = (dx, dy) => {
+    let sum = 0, n = 0;
+    for (let y = Math.max(0, -dy); y < Math.min(H, H - dy); y += 2) for (let x = Math.max(0, -dx); x < Math.min(W, W - dx); x += 2) {
+      sum += Math.abs(a.g[y * W + x] - b.g[(y + dy) * W + x + dx]); n++;
+    }
+    return n ? sum / n : Infinity;
+  };
+  const sub = (m, c0, p) => { const d = m + p - 2 * c0; return d > 0 ? Math.max(-0.5, Math.min(0.5, (m - p) / (2 * d))) : 0; };
+  const fx = sub(cost(best.dx - 1, best.dy), best.c, cost(best.dx + 1, best.dy));
+  const fy = sub(cost(best.dx, best.dy - 1), best.c, cost(best.dx, best.dy + 1));
+  return [(best.dx + fx) * s, (best.dy + fy) * s];
+}
+// k0: [kx, ky] from the last aim in this game (the turn per finger pixel stays the same), so no test move is needed.
+// On target: within 0.02 of the width sideways and 0.045 up or down (a body is taller than it is wide).
+export async function aimAt(P, { button, target, cross, w, h, aimImg, maxSteps = 7, tolPx = null, minHoldMs = 1200, k0 = null }) {
+  if (!P.down) return { said: 'aim works on Android phones only.' };
+  const tol = tolPx || w * 0.02;
+  let ref = null;
+  try { ref = mainColour(aimImg, target[0] * aimImg.w / w, target[1] * aimImg.h / h, Math.max(3, Math.round(aimImg.w / 110))); } catch {}
+  const t0 = Date.now(), trace = [];
+  const finger = [...button];
+  const k = Array.isArray(k0) && k0.length === 2 ? k0.map(v => (Number.isFinite(v) && Math.abs(v) > 0.05 ? v : null)) : [null, null]; // view px per finger px (negative: the view moves the other way)
+  const clampF = (v, i) => Math.max(5, Math.min((i ? h : w) - 5, v));
+  const near = (img, t, r) => (ref ? findNear(img, ref, t, r) : null);
+  let t = [...target], steps = 0, onTarget = false, edge = false;
+  // Test moves while k is not known: they grow until the view turns (many games ignore small drags).
+  const probe = [w * 0.04, w * 0.04];
+  await P.down(finger[0], finger[1]);
+  try {
+    await sleep(400); // aiming often zooms in or raises the gun
+    let img = await P.grab();
+    const f0 = near(img, t, w * 0.06); // a short walk since Claude's screenshot
+    if (f0) t = f0;
+    let band = greyBand(img);
+    for (; steps < maxSteps; steps++) {
+      const err = [t[0] - cross[0], t[1] - cross[1]];
+      trace.push(`t=${t.map(Math.round)} err=${err.map(Math.round)} k=${k.map(v => v === null ? '-' : v.toFixed(2))}`);
+      if (Math.abs(err[0]) < tol && Math.abs(err[1]) < tol * 2.2) { onTarget = true; break; }
+      // Unknown k: a small first move (0.04 of the width) the way that usually works (finger right turns the view
+      // right, so the target slides left toward the crosshair).
+      const mv = err.map((e, i) => {
+        if (Math.abs(e) < tol * (i ? 1.1 : 0.5)) return 0;
+        if (k[i] === null) return Math.sign(e) * Math.min(Math.abs(e), probe[i]);
+        return Math.max(-w * 0.2, Math.min(w * 0.2, -e / k[i] * 0.9));
+      });
+      const from = [...finger];
+      finger[0] = clampF(finger[0] + mv[0], 0); finger[1] = clampF(finger[1] + mv[1], 1);
+      const moved = [finger[0] - from[0], finger[1] - from[1]];
+      if (Math.abs(moved[0]) < 2 && Math.abs(moved[1]) < 2) { edge = true; break; } // the finger is at the screen edge
+      await P.move(finger[0], finger[1]);
+      await sleep(250); // the view keeps sliding a moment after the finger stops
+      img = await P.grab();
+      const nb = greyBand(img);
+      let sh = viewShift(band, nb);
+      band = nb;
+      // A shift far from what k predicts is a wrong match (dark or plain picture): use the prediction instead.
+      const pred = k.map((kk, i) => (kk === null ? null : kk * moved[i]));
+      if (sh && [0, 1].some(i => pred[i] !== null && Math.abs(sh[i] - pred[i]) > Math.max(w * 0.12, Math.abs(pred[i]) * 1.2))) sh = null;
+      const used = sh || pred.map(v => v ?? 0);
+      t = [t[0] + used[0], t[1] + used[1]];
+      if (sh) for (const i of [0, 1]) {
+        if (Math.abs(moved[i]) < 6) continue;
+        if (Math.abs(sh[i]) < 3) { if (k[i] === null) probe[i] = Math.min(w * 0.16, probe[i] * 2); continue; }
+        const kk = sh[i] / moved[i];
+        k[i] = Math.max(-25, Math.min(25, k[i] === null ? kk : (k[i] + kk) / 2));
+      }
+      const f = near(img, t, w * 0.05);
+      if (f) t = f;
+      trace.push(`moved ${moved.map(Math.round)} shift=${sh ? sh.map(Math.round) : 'none'} colour=${f ? 'yes' : 'no'}`);
+    }
+    const left = minHoldMs - (Date.now() - t0);
+    if (left > 0) await sleep(left);
+  } finally {
+    await P.up(finger[0], finger[1]);
+  }
+  const off = Math.round(Math.hypot(t[0] - cross[0], t[1] - cross[1]) / w * 100) / 100;
+  return {
+    onTarget, steps, trace, k,
+    said: onTarget
+      ? `Aim: target on the crosshair after ${steps + 1} looks, released (fired). Check the hit in the screenshot.`
+      : edge ? `Aim: the finger reached the screen edge with the target still ${off} of the width away; released. Aim again from the new view.`
+        : `Aim: released after ${steps} looks, the target was still about ${off} of the width from the crosshair. Aim again from the new view.`,
   };
 }
 

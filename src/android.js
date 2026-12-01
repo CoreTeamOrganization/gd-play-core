@@ -99,6 +99,11 @@ export const tap = (x, y) => adb(['shell', 'input', 'tap', String(Math.round(x))
 // Learned in GD Analytics Autopilot: 8 taps 300 ms apart were too slow to open a dev panel; this opens it in 0.6 s.
 export const rapidTap = (x, y, n) => adb(['shell', `for i in ${Array.from({ length: n }, (_, i) => i + 1).join(' ')}; do input tap ${Math.round(x)} ${Math.round(y)}; done`]);
 export const swipe = (x1, y1, x2, y2, ms = 300) => adb(['shell', 'input', 'swipe', ...[x1, y1, x2, y2].map(v => String(Math.round(v))), String(ms)]);
+// One finger kept down across several calls, so a move can look (screenshots) while it holds: aim, then fire on
+// release. Each is one shell call (about 0.1 to 0.2 s). Always end with touchUp.
+export const touchDown = (x, y) => adb(['shell', `input motionevent DOWN ${Math.round(x)} ${Math.round(y)}`]);
+export const touchMove = (x, y) => adb(['shell', `input motionevent MOVE ${Math.round(x)} ${Math.round(y)}`]);
+export const touchUp = (x, y) => adb(['shell', `input motionevent UP ${Math.round(x)} ${Math.round(y)}`]);
 // Press at x1,y1, drag to x2,y2, keep holding for ms, then release. For joysticks and press-and-hold controls.
 // Runs on the phone in one shell call so the hold time is accurate. Falls back to a slow swipe on old Android.
 export function hold(x1, y1, x2, y2, ms) {

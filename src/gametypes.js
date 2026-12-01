@@ -67,7 +67,18 @@ run a plan. These rules are for any runner; the numbers in the examples are only
 - Does the layout repeat? Play the same level twice and compare. Level-based runners usually repeat exactly;
   endless runners are new every run.
 
-2. Repeating layout: scout it, then play it from a map.
+2. Repeating layout: scout it, then play it from a map. This is REQUIRED on every new level, before you try to win
+it: one screenshot shows only a few seconds of track, and reacting screenshot by screenshot is too slow (each look
+takes 3 to 6 s while the game runs). A human player learns the level, then plays a plan. Do the same:
+- Scout the whole level first (it is fine to die while scouting). Then write the map note, then write the ROUTE: the
+  whole level as one steer, leg by leg, from the map (for example "steer 0.5 0.5 0.7 3 0.7 2 0.3 1.5 0.5 3": right for
+  the pickups and the first gate, left after the machine, centre past the saw). Each leg says why (collect what,
+  dodge what). Prefer routes through rewards, cash, upgrade gates and machines; never through anything that ends
+  the run. Then run the ROUTE as one steer.
+- If the run dies, fix only the leg where it died (earlier or later, more left or right) and run the whole route
+  again. Do not go back to reacting screenshot by screenshot.
+- Calibrate before you write the route: how far the character moves for 0.1 of finger, and how many seconds a move
+  across the track takes. Start each move that much before the thing it is for.
 - scout <seconds> [x] holds one line for that long (Android) and returns "sheet": ONE long picture with a frame about
   every second, numbered with its second, cropped to the track ahead. Read it like a strip of the level.
 - Write a map note: second, what, where. For example "4 s: hazards at 0.2 and 0.75; 9 s: gates +6 left, +11 right;
