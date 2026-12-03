@@ -144,6 +144,66 @@ export function pressPath(pts, ms, maxStepPx = Infinity, { fling = false } = {})
     for (let i = 1; i < pts.length; i++) swipe(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1], each);
   }
 }
+// Real multi-touch: two or more fingers at once (gas held while steering, two-thumb controls). "input" has one
+// finger only and raw /dev/input writes are blocked on most phones, so a small helper (android-helper/MultiTouch.java,
+// built to src/gd-multitouch.dex) runs like "input" does, as the adb shell user, and injects MotionEvents with several
+// pointers. Returns false when the helper cannot run (the caller falls back), else a promise.
+const MT_DEX = '/data/local/tmp/gd-multitouch.dex';
+let mtReady;
+function multiTouchHelper() {
+  if (mtReady !== undefined) return mtReady;
+  mtReady = false;
+  try {
+    const local = new URL('./gd-multitouch.dex', import.meta.url).pathname;
+    if (!fs.existsSync(local)) return mtReady;
+    const size = fs.statSync(local).size;
+    const there = adb(['shell', `stat -c %s ${MT_DEX} 2>/dev/null || echo 0`]);
+    if (Number(there) !== size) adb(['push', local, MT_DEX]);
+    mtReady = true;
+  } catch {}
+  return mtReady;
+}
+// fingers: [[[x, y, ms], [x, y, ms], ...], ...]: each finger presses at its first point at that time (ms from the
+// start), moves in straight lines through its points and lifts at the last one. Screen pixels in the orientation the
+// game is shown in. [x, y, ms, 'up'] lifts the finger there; its next point presses it again.
+export function multiTouch(fingers, stepMs = 60) {
+  if (!multiTouchHelper()) return false;
+  const end = Math.max(...fingers.map(f => f.at(-1)[2]));
+  const times = new Set(fingers.flatMap(f => f.map(p => p[2])));
+  for (let k = 0; k <= end; k += stepMs) times.add(k);
+  const ticks = [...times].sort((a, b) => a - b);
+  const where = (f, ms) => { // the finger's spot at ms, or null when it is up
+    for (let i = 0; i < f.length; i++) {
+      const p = f[i], q = f[i + 1];
+      if (ms < p[2]) return null;
+      if (!q) return ms === p[2] && p[3] !== 'up' ? [p[0], p[1]] : null;
+      if (p[3] === 'up') { if (ms < q[2]) return null; continue; }
+      if (ms <= q[2]) { const a = q[2] === p[2] ? 1 : (ms - p[2]) / (q[2] - p[2]); return [p[0] + (q[0] - p[0]) * a, p[1] + (q[1] - p[1]) * a]; }
+    }
+    return null;
+  };
+  const state = fingers.map(() => null), cmds = [];
+  let prev = 0;
+  for (const ms of ticks) {
+    if (ms > prev) cmds.push(`s ${Math.round(ms - prev)}`);
+    prev = ms;
+    fingers.forEach((f, id) => {
+      const at = where(f, ms), s = state[id];
+      if (at) {
+        const [x, y] = at.map(Math.round);
+        if (!s) cmds.push(`d ${id} ${x} ${y}`); else if (s[0] !== x || s[1] !== y) cmds.push(`m ${id} ${x} ${y}`);
+        state[id] = [x, y];
+      } else if (s && ms > f[0][2]) { cmds.push(`u ${id}`); state[id] = null; }
+    });
+  }
+  // Not blocking, so act.js can take screenshots while the fingers are down. Resolves true when done.
+  return new Promise((resolve, reject) => {
+    const p = spawnAdb(['shell', `CLASSPATH=${MT_DEX} app_process / MultiTouch "${cmds.join(';')}"`]);
+    const timer = setTimeout(() => p.kill(), end + 60_000);
+    p.on('error', e => { clearTimeout(timer); reject(e); });
+    p.on('close', () => { clearTimeout(timer); resolve(true); });
+  });
+}
 // Rub: press on the tool at x,y, then back and forth over the box, release. Side to side in rows, or with
 // vertical = true up and down in columns. Returns { pts, maxStep }: pass maxStep to pressPath().
 //  - maxStep: the longest jump between touch points, about a sixth of the box's short side, 25 to 120 px

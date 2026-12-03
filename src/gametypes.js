@@ -26,6 +26,10 @@ export const GAME_TYPES = {
     label: 'Runner / arcade',
     hint: 'Runners and other fast games. Claude plans each stretch from a paused screenshot, then steers. Dodge-or-die runners: it tests menus, fail screen and revive, not long runs.',
   },
+  driving: {
+    label: 'Driving',
+    hint: 'Car, bus, bike, truck, taxi, parking and racing games. Claude holds the gas and steers with two fingers, reads the minimap route before each stretch and drives in planned legs.',
+  },
   hit: {
     label: 'Hit / ragdoll',
     hint: 'Stress relief games: hit, throw or use weapons on a character to fill a KO bar, earn coins, unlock weapons. Claude throws with fling and tries every weapon kind.',
@@ -43,6 +47,7 @@ export function guessType(genre, title = '') {
   if (/mini ?games?|\d+ in 1|collection/i.test(title)) return 'minigames';
   if (/\b(idle|clicker|tycoon|incremental)\b|coin ?pusher/i.test(title)) return 'idle';
   if (/\b(kick|buddy|ragdoll|roommate|punch|stress|anti.?stress|beat (him|the|up))\b/i.test(title)) return 'hit';
+  if (/\b(driv(e|ing|er)|car|cars|bus|truck|taxi|bike|moto|motorbike|bmx|cycle|parking|tractor|train|vehicle|racing)\b/i.test(title)) return 'driving';
   if (/\b(run|runner|rush|dash|surfers?|endless|racer?)\b/i.test(title)) return 'runner';
   if (/simulation/i.test(genre || '')) return 'simulation';
   return 'levels';
@@ -198,6 +203,85 @@ const HIT_END = {
 `,
 };
 
+// Driving: cars, buses, bikes, trucks, parking, racing. Learned on a bus and a bike game (Game Probe, 2026-12-03):
+// with one finger Claude held the gas, let go, then steered while coasting, and got stuck against walls. The drive
+// command holds the gas with one finger while a second one steers (gd-play-core multiTouch).
+const DRIVING = `GAME TYPE: driving (car, bus, bike, truck, taxi, train, parking or racing).
+You need several seconds per move and the vehicle keeps going, so do not react live: read the road, plan a short leg,
+drive it with ONE drive command, read its "during" screenshots, then plan the next leg.
+
+1. Learn the controls first (write a note with where each one is):
+- Gas, brake and reverse (often one pedal; hold it at standstill to reverse), steering (a wheel you slide, left and
+  right arrows you hold, or tilt), nitro, horn, camera, handbrake, enter or exit vehicle, engine start.
+- Find which pedal is the gas: drive 2 s on each and read the speed. Write it down.
+- Tilt steering cannot be done here: open Settings or Controls and switch to a wheel or arrows first.
+- On foot (open worlds): walk with the joystick to the vehicle with the glow or arrow, then tap the enter button.
+- Measure the steering once, early, on open ground: drive 3 s with the right arrow (or wheel slide) held the whole
+  time and compare the view before and after. Write a note: how many seconds of steer turn the car a quarter turn
+  (often 1.5 to 3 s at low speed). Use that number for every turn after.
+
+2. Before every leg, read the screen:
+- The minimap: your arrow shows where you face, the coloured line is the route. Is the next turn left or right, and
+  how far? The objective marker, distance and timer.
+- The road ahead: walls, cars, kerbs, barriers, cones, the parking box, coins or pickups worth steering through.
+- Then pick: how long to hold the gas, and when and how far to steer in that time.
+- Every leg that is not on a clear straight road needs a steer part. Point the car at the route first: if the
+  minimap line or the objective is to the left or right, or behind, steer toward it on this leg.
+- A wall, fence, water or a parked car in the lower half of the view ahead is close: do NOT drive forward into it.
+  Turn around first with a three point turn: reverse 2 s with the steer held one way, then forward 2 s with the steer
+  held the other way, and repeat until the open road or route is ahead.
+
+3. Drive in planned legs, always with drive (never hold the gas alone and steer later while coasting):
+- Straight road: drive <gas> 4 to 8 s with no steer, or a tiny correction.
+- A turn: a short leg (2 to 4 s) with the steer held for the whole turn (use the quarter turn time you measured).
+  A wheel: slide 0.04 to 0.06 of the screen width for a gentle bend, 0.08 to 0.12 for a sharp corner. Arrows: hold
+  the arrow 0.5 s for a small correction, the measured quarter turn time for a corner. A short tap of an arrow barely
+  turns the car.
+- Slow down before sharp turns, stops and parking: press the brake inside the drive (press <brake> from to) or drive
+  only 1 s legs.
+- After each drive, read its "during" shots: speed, which way the view turned, how close the wall or kerb is. Correct
+  the next leg from what you saw, not from the plan.
+
+4. Stuck: speed 0 while the gas was held, or the view did not change after a drive, means a wall, kerb or car in front.
+- Reverse: drive on the reverse or brake pedal 1.5 to 2 s with the wheel turned the OTHER way, then drive forward
+  with the steer toward the open road.
+- Never repeat the same drive more than twice. Never push the gas into a wall for more than one leg.
+- Lost or upside down: use the reset or respawn button if there is one.
+
+5. Missions and levels:
+- Read the objective card (reach, park, pick up, deliver, time limit, stars) and write a note.
+- Timed missions: plan legs from the minimap, keep the speed up on straight roads, do not explore.
+- Parking: approach slowly with 1 s legs and small steers; stop fully inside the box, then wait if it asks.
+- Stops and pick ups: stop inside the marker and wait for the passengers or the bar.
+- Quests like "drive 5 km" or "reach 200 km/h": a long straight road with long legs.
+`;
+const DRIVING_END = {
+  qa: `
+What to test:
+- Gas, brake, reverse and steering each work and match their icons; the speed shown matches the movement.
+- Crash or out of time: the fail screen, its reason, retry and continue (by coins and by ad), and what a retry resets.
+- Mission result: stars, rewards and coins counted right; the next mission unlocks.
+- Fuel, damage and timers: drop when they should, and a refill or repair works.
+- What you cannot reach (late missions, cars that cost a lot) gets nottested with the reason.
+
+`,
+  probe: `
+What to write down:
+- Every control and where it is, which pedal is the gas, and how the steering feels (how far a slide turns).
+- Each mission: objective, timer, stars, route length, what was hard, result and time.
+- Vehicle stats, upgrades, prices, fuel and damage rules, rewards per mission.
+- MUST COVER here means: a mission or level won (RESULT won), a lost one (crash, out of time or fuel, RESULT lost),
+  and a retry after it (RESULT retry).
+
+`,
+  analytics: `
+Events and ads:
+- Finish missions (level start and complete events), lose one (fail event), and retry.
+- Visit the garage or shop and buy or upgrade something you can afford with soft currency.
+
+`,
+};
+
 // The play instructions for this kind of game, for one tool. opts: { gamesTarget (mini games), perGame (analytics:
 // the events every mini game must send) }. '' for a plain level game.
 export function playTypeBlock(type, tool = 'qa', { gamesTarget = 5, perGame = [] } = {}) {
@@ -205,6 +289,7 @@ export function playTypeBlock(type, tool = 'qa', { gamesTarget = 5, perGame = []
   const t = typeKey(type);
   if (t === 'runner') return RUNNER + (RUNNER_END[tool] || RUNNER_END.qa);
   if (t === 'hit') return HIT + (HIT_END[tool] || HIT_END.qa);
+  if (t === 'driving') return DRIVING + (DRIVING_END[tool] || DRIVING_END.qa);
   if (tool === 'analytics') {
     switch (t) {
       case 'minigames': return `GAME TYPE: a collection of mini games. This replaces step 3 below.
@@ -379,6 +464,12 @@ In "how", say where the tool acts relative to the finger when its working end is
 GAME TYPE: runner. In mechanics and build_spec, cover the controls (and how far the character moves for a finger move),
 the kind (crowd or gate runner, or dodge runner), every gate, obstacle and pickup with what it does, the track
 layout (narrow parts, jumps, holes), the finish and any bonus stage, how coins are earned per run, and the upgrades.
+`;
+    case 'driving':
+      return `
+GAME TYPE: driving. In mechanics and build_spec, cover the controls (gas, brake and reverse, the steering kind and how
+far a slide turns), the vehicle's speed and handling, each mission's objective, timer, stars and route, fail causes
+(crash, time, fuel), the garage, upgrades and prices, and rewards per mission.
 `;
     case 'hit':
       return `
