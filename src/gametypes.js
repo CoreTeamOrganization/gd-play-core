@@ -176,6 +176,52 @@ bar; coins buy more weapons). There is no losing: every level ends with a KO.
   onto it). The equipped weapon has a button on the play screen; it may do nothing until a second weapon is owned.
   When a weapon is new to you, use try on the character to find its input, then learn it.
 - Coins come per level`;
+// Shooter: learned on Gunship Air Strike (2026-12-03). Claude aimed by swipes from screenshots: each look took 5 to 7 s
+// while the view orbits and the enemies walk, so 10 missions ended with no enemy hit and once with the friendly unit
+// shot. The shoot command (gd-play-core moves.shoot) aims and fires at about one look a second on its own.
+const SHOOTER = `GAME TYPE: shooter (gunship, sniper, turret, bow: a crosshair, a fire button, enemies marked by a colour).
+Do not aim with swipes yourself: by the time your move lands (5 to 7 s) the view and the enemies have moved. Use shoot:
+the tool looks about once a second, drags the view to put the best target under the crosshair, and fires one round
+only when it is on target.
+
+1. Learn the screen once, on the first mission (write it as a learn line):
+- The colour that marks enemies (red boxes or outlines are common) and the one that marks friends or things to
+  protect (often green). The fire button. The crosshair (usually the centre). The ammo count.
+- How aiming works: drag the view (most gunships and snipers) or a joystick. shoot measures how far the view moves
+  per drag by itself and reports it.
+
+2. In a mission:
+- Wait until enemies are on screen (after "GET READY" or the intro), then: shoot red 25 fire=0.1,0.78 avoid=green
+  shots=8 (colour, seconds, fire button, the colour never to shoot near, the most rounds to use).
+- Ammo is limited: give shots= a part of what is left, never all of it at once. shoot fires single rounds and stops
+  by itself after 2 misses in a row, when the budget is used, or when big text (an end screen) appears.
+- Read its report (shots, hits, why it stopped, the view speed) and the screenshot, then shoot again, change the
+  colour, or move on (a result screen: continue, collect).
+- Explosive rounds: shoot aims at the middle of a group. Enemies attacking the friendly unit come first.
+- If shoot finds no marks, the enemies may not be marked by a colour: say so in a note and try the thermal or night
+  view if the game has one (it often makes them bright).
+
+`;
+// Not in GAME_TYPES yet: QA Autopilot and Game Probe list GAME_TYPES on their pages, and they have no shoot command.
+// A tool that has shoot offers the type itself (Analytics Autopilot) and gets these rules from playTypeBlock('shooter').
+export const SHOOTER_TYPE = {
+  label: 'Shooter',
+  hint: 'Gunship, sniper, turret and bow games: enemies marked by a colour, a crosshair, a fire button. Claude picks the target and the tool aims and fires fast.',
+};
+const SHOOTER_END = {
+  qa: `- Each mission end: note the result, the reward, and whether the 2x or video button gives what it promises.
+- MUST COVER here means a mission won (its result screen) and one lost.
+
+`,
+  probe: `- Each mission end: note the result, the reward, and the buttons offered (2x, video, continue).
+
+`,
+  analytics: `- Win at least one mission and lose one (running out of ammo counts): both send the level events.
+- The mission end screen usually has a rewarded video (2x or COLLECT): use it for your rewarded ad goal.
+
+`,
+};
+
 const HIT_END = {
   qa: ` (write a tally on every level end). Buy the cheapest weapon as soon as you can afford it and
   test it right away: it must hit, show its effect, and fill the bar. Check the price was taken exactly.
@@ -290,6 +336,7 @@ export function playTypeBlock(type, tool = 'qa', { gamesTarget = 5, perGame = []
   if (t === 'runner') return RUNNER + (RUNNER_END[tool] || RUNNER_END.qa);
   if (t === 'hit') return HIT + (HIT_END[tool] || HIT_END.qa);
   if (t === 'driving') return DRIVING + (DRIVING_END[tool] || DRIVING_END.qa);
+  if (t === 'shooter') return SHOOTER + (SHOOTER_END[tool] || SHOOTER_END.qa);
   if (tool === 'analytics') {
     switch (t) {
       case 'minigames': return `GAME TYPE: a collection of mini games. This replaces step 3 below.

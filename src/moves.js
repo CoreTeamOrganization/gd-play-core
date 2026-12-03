@@ -250,6 +250,163 @@ export async function aimAt(P, { button, target, cross, w, h, aimImg, maxSteps =
   };
 }
 
+// ---------------------------------------------------------------- shoot
+// Shooters where enemies are marked by a colour (red boxes, outlines, health bars) and the gun fires at a fixed
+// crosshair: drag the view to put a target under the crosshair, then tap a fire button. Claude's look-think-move takes
+// 5 to 7 s while the view and the enemies keep moving (Gunship Air Strike: 10 missions, no hit). Here the tool looks
+// about once a second, aims, checks, fires one round only when on target, and reports back. Ammo is limited, so:
+// one tap per shot, never blind, a shot budget, groups first (explosive rounds), stop after 2 misses in a row.
+// Works on Android and iPhone: separate drags and taps, no finger held across looks.
+
+// Colour presets for marks. A mark is a small patch (box, outline, dot), not big text or a bar.
+const MARKS = {
+  red: ([r, g, b]) => r >= 170 && g <= 95 && b <= 95,
+  green: ([r, g, b]) => g >= 150 && g - r >= 45 && g - b >= 40,
+  yellow: ([r, g, b]) => r >= 180 && g >= 170 && b <= 90,
+  blue: ([r, g, b]) => b >= 170 && r <= 100 && b - g >= 40,
+  orange: ([r, g, b]) => r >= 200 && g >= 90 && g <= 170 && b <= 80,
+};
+export function markTest(name) {
+  if (!name || name === 'none') return null;
+  if (MARKS[name]) return MARKS[name];
+  const m = /^#?([0-9a-f]{6})$/i.exec(name);
+  if (!m) return null;
+  const ref = [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16));
+  return ([r, g, b]) => Math.abs(r - ref[0]) + Math.abs(g - ref[1]) + Math.abs(b - ref[2]) <= 70;
+}
+// Small patches of a colour, as screen fractions [{ x, y, size }]. Big ones (text, bars) and specks are left out.
+// skip: [[x1, y1, x2, y2], ...] fractions to ignore (fire button, ammo counter).
+export function findMarks(img, test, { skip = [], minFrac = 0.006, maxFrac = 0.09 } = {}) {
+  const step = Math.max(2, Math.round(img.w / 400)), cell = step * 3;
+  const gw = Math.ceil(img.w / cell), gh = Math.ceil(img.h / cell), grid = new Uint16Array(gw * gh);
+  const skipped = (x, y) => skip.some(([a, b, c, d]) => x >= a && x <= c && y >= b && y <= d);
+  for (let y = 0; y < img.h; y += step)
+    for (let x = 0; x < img.w; x += step) {
+      const i = (y * img.w + x) * 4;
+      if (test([img.data[i], img.data[i + 1], img.data[i + 2]])) grid[Math.floor(y / cell) * gw + Math.floor(x / cell)]++;
+    }
+  const seen = new Uint8Array(gw * gh), out = [];
+  out.big = []; // patches wider than maxFrac: text or a bar (an end screen's "MISSION FAILED")
+  for (let s = 0; s < grid.length; s++) {
+    if (!grid[s] || seen[s]) continue;
+    const stack = [s]; seen[s] = 1;
+    let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1, n = 0;
+    while (stack.length) {
+      const c = stack.pop(), cx = c % gw, cy = (c - cx) / gw;
+      n += grid[c]; x0 = Math.min(x0, cx); x1 = Math.max(x1, cx); y0 = Math.min(y0, cy); y1 = Math.max(y1, cy);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx, ny = cy + dy, k = ny * gw + nx;
+        if (nx >= 0 && ny >= 0 && nx < gw && ny < gh && grid[k] && !seen[k]) { seen[k] = 1; stack.push(k); }
+      }
+    }
+    const bw = (x1 - x0 + 1) * cell / img.w, bh = (y1 - y0 + 1) * cell / img.w; // both as fractions of the width
+    if (n >= 12 && bw > 0.09) out.big.push({ x: (x0 + x1 + 1) / 2 * cell / img.w, y: (y0 + y1 + 1) / 2 * cell / img.h, size: bw });
+    if (n < 3 || Math.max(bw, bh) < minFrac || Math.max(bw, bh) > maxFrac) continue;
+    const fx = (x0 + x1 + 1) / 2 * cell / img.w, fy = (y0 + y1 + 1) / 2 * cell / img.h;
+    if (!skipped(fx, fy)) out.push({ x: fx, y: fy, size: Math.max(bw, bh) });
+  }
+  return out;
+}
+// The best target: the middle of a group (explosive rounds hit several), nearest the thing to protect, never near it.
+// Distances in widths (dy scaled by h/w), so they are the same both ways on a landscape screen.
+export function pickTarget(marks, { avoid = [], near = null, cross, aspect, group = 0.07, keepOff = 0.06 }) {
+  const dist = (a, b) => Math.hypot(a.x - b.x, (a.y - b.y) * aspect);
+  let best = null;
+  for (const m of marks) {
+    const members = marks.filter(o => dist(o, m) <= group);
+    const c = { x: members.reduce((s, o) => s + o.x, 0) / members.length, y: members.reduce((s, o) => s + o.y, 0) / members.length };
+    if (avoid.some(a => dist(a, c) < keepOff)) continue;
+    const toward = near ? dist(c, near) : dist(c, cross);
+    const score = members.length * 0.25 - toward;
+    if (!best || score > best.score) best = { ...c, members: members.length, score };
+  }
+  return best;
+}
+// k: [kx, ky], how far the view moves per finger pixel (negative: the other way). Measured on the first drags,
+// from the whole picture's shift, and passed back so the next shoot (and the next test) starts with it.
+export async function shoot(P, { w, h, fire, mark = 'red', avoid = 'green', cross = [0.5, 0.5], seconds = 20, shots = 8,
+  k0 = null, skip = null, tol = 0.028, settleMs = 250, afterShotMs = 700 }) {
+  const isMark = markTest(mark), isAvoid = markTest(avoid);
+  if (!isMark) return { said: `shoot: unknown colour "${mark}". Use red, green, yellow, blue, orange or a hex colour like #ff3030.` };
+  if (!fire) return { said: 'shoot needs the fire button: fire=x,y' };
+  const aspect = h / w;
+  // Not looked at: the fire button, and the screen edges where games put their buttons and counters. Marks that stay
+  // put while the view moves are buttons too: they join this list on the way (hud).
+  const noGo = skip || [[fire[0] - 0.09, fire[1] - 0.16, fire[0] + 0.09, fire[1] + 0.16],
+    [0, 0, 0.12, 1], [0.9, 0, 1, 1], [0, 0, 1, 0.07]];
+  const hud = [], skipAll = () => [...noGo, ...hud];
+  const sameSpot = (a, b) => Math.abs(a.x - b.x) < 0.012 && Math.abs(a.y - b.y) < 0.02;
+  const k = Array.isArray(k0) && k0.length === 2 ? k0.map(v => (Number.isFinite(v) && Math.abs(v) > 0.1 ? v : null)) : [null, null];
+  const t0 = Date.now(), trace = [];
+  let fired = 0, hits = 0, missRow = 0, empty = 0, looks = 0, stuck = 0, lastErr = null, stop = null;
+  const sx = v => v * w, sy = v => v * h, c01 = v => Math.max(0.05, Math.min(0.95, v));
+  while (!stop) {
+    if (Date.now() - t0 > seconds * 1000) { stop = 'time is up'; break; }
+    if (fired >= shots) { stop = `the ${shots} shot budget is used`; break; }
+    const img = await P.grab(); looks++;
+    const marks = findMarks(img, isMark, { skip: skipAll() });
+    if (marks.big.some(b => b.size > 0.1)) { stop = `big ${mark} text on screen (an end or result screen?)`; break; }
+    const friends = isAvoid ? findMarks(img, isAvoid, { skip: [...skipAll(), [0, 0, 1, 0.1]] }) : [];
+    if (!marks.length) {
+      if (++empty >= 3) { stop = `no ${mark} marks on screen for 3 looks`; break; }
+      await sleep(400); continue;
+    }
+    empty = 0;
+    const tgt = pickTarget(marks, { avoid: friends, near: friends[0] || null, cross: { x: cross[0], y: cross[1] }, aspect });
+    if (!tgt) { stop = `every ${mark} mark is next to the ${avoid} one: not firing`; break; }
+    const err = [tgt.x - cross[0], tgt.y - cross[1]];
+    const off = Math.hypot(err[0], err[1] * aspect);
+    if (off <= tol) {
+      // On target. Never with the friendly one under the crosshair.
+      if (friends.some(f => Math.hypot(f.x - cross[0], (f.y - cross[1]) * aspect) < 0.06)) { await sleep(300); continue; }
+      await P.tap(sx(fire[0]), sy(fire[1]));
+      fired++; stuck = 0; lastErr = null;
+      await sleep(afterShotMs);
+      const after = findMarks(await P.grab(), isMark, { skip: skipAll() });
+      looks++;
+      const left = after.filter(m => Math.hypot(m.x - tgt.x, (m.y - tgt.y) * aspect) <= 0.08).length;
+      const hit = left < tgt.members;
+      trace.push(`shot ${fired}: ${tgt.members} mark(s) there, ${left} left${hit ? ' (hit)' : ' (miss)'}`);
+      if (hit) { hits++; missRow = 0; } else if (++missRow >= 2) { stop = '2 misses in a row'; break; }
+      continue;
+    }
+    // Aiming that never brings the target closer: it is not in the game view (text on an end screen) or the view
+    // does not move this way.
+    if (lastErr !== null && off > lastErr * 0.8) { if (++stuck >= 3) { stop = 'aiming does not bring the marks closer (an end screen, or the view does not move by dragging)'; break; } }
+    else stuck = 0;
+    lastErr = off;
+    // Aim: move the finger so the target moves onto the crosshair. Unknown k: a probe the way a map drags (k = 1),
+    // then measured. At most 0.3 of the screen per drag, inside the play area.
+    const want = err.map((e, i) => Math.max(-0.3, Math.min(0.3, k[i] === null ? -e * 0.5 : -e / k[i])));
+    const start = [Math.max(0.2, Math.min(0.8, 0.5 - want[0] / 2)), Math.max(0.25, Math.min(0.8, 0.55 - want[1] / 2))];
+    const end = [c01(start[0] + want[0]), c01(start[1] + want[1])];
+    const mv = [end[0] - start[0], end[1] - start[1]];
+    const band = greyBand(img);
+    await P.swipe(sx(start[0]), sy(start[1]), sx(end[0]), sy(end[1]), 220);
+    await sleep(settleMs);
+    const img2 = await P.grab(); looks++;
+    const sh = viewShift(band, greyBand(img2)); // pixels of img2
+    // The view moved: marks still on the same spot are buttons or labels, not things in the game world.
+    if (sh && Math.hypot(sh[0] / img2.w, sh[1] / img2.h) > 0.03) {
+      const now = findMarks(img2, isMark, { skip: skipAll() });
+      for (const a of marks) if (now.some(b => sameSpot(a, b))) hud.push([a.x - 0.02, a.y - 0.035, a.x + 0.02, a.y + 0.035]);
+    }
+    if (sh) for (const i of [0, 1]) {
+      const finger = mv[i] * (i ? h : w), moved = sh[i] * (i ? h / img2.h : w / img2.w);
+      if (Math.abs(finger) < w * 0.02 || Math.abs(moved) < 3) continue;
+      const kk = Math.max(-6, Math.min(6, moved / finger));
+      k[i] = k[i] === null ? kk : (k[i] * 2 + kk) / 3;
+    }
+    trace.push(`aim: target ${tgt.x.toFixed(2)} ${tgt.y.toFixed(2)} (${tgt.members}), drag ${mv.map(v => v.toFixed(2)).join(' ')}, k ${k.map(v => (v === null ? '-' : v.toFixed(2))).join(' ')}`);
+  }
+  const secs = Math.round((Date.now() - t0) / 1000);
+  return {
+    fired, hits, k, trace, stop, looks,
+    said: `shoot: ${secs} s, ${looks} looks, ${fired} shot(s), ${hits} hit(s). Stopped: ${stop}.`
+      + (k[0] !== null || k[1] !== null ? ` The view moves ${k.map(v => (v === null ? '?' : v.toFixed(2))).join(' / ')} per finger pixel (x / y; minus: the other way).` : ''),
+  };
+}
+
 // Parse the drag arguments shared by all tools: points (fractions), an optional ms, "fling", "times=N", "tip tx ty".
 // Returns { pts (pixels), ms, fling, times, stroke } or { error }.
 export function parseDrag(rest, { w, h }) {
