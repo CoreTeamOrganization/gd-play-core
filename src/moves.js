@@ -453,6 +453,154 @@ export async function shoot(P, { w, h, fire, mark = 'red', avoid = 'green', cros
   };
 }
 
+// snipe: sniper games (Sniper Hunt and similar) where a press zooms the scope, a drag while holding turns the view, and
+// the game fires by itself when the crosshair is on an enemy (the circle turns red). No fire button; lifting does not fire. Measured on Sniper Hunt (2026-12-03, by hand on the phone):
+// - without zoom, the target's distance from the plus pointer IS the finger drag: press, drag the finger that same
+//   distance toward the target, and the scope opens with the target in the middle (the view follows the finger 1:1
+//   in screen px of the normal view);
+// - inside the scope the picture is zoomed about 4x: 1 finger px moves the view about 4 scope px, the finger's way;
+// - the circle in the middle of the scope turns RED on an enemy and the game auto-fires (tester): hold until red;
+// - after the first shot the enemies shoot back and the health bar empties in about 10 s, so ALL the targets of a
+//   level are shot in this one command, about 2 s each (Claude's 10 s per step was too slow).
+// targets: [[x, y], ...] pixels in aimImg (Claude's screenshot); cross: the plus pointer.
+export async function swipeAim(P, { targets, cross, w, h, aimImg, fire = true, maxDrags = 3, zoomK = 4, onLook = null }) {
+  if (!P.shell || !P.up) return { said: 'snipe works on Android phones only.' };
+  const trace = [];
+  let kills = 0, shots = 0, ref0 = aimImg;
+  // Claude's point is often a little off the body (on the pavement by the feet), and the colour there would be chased in
+  // the scope. Near the point, take the most colourful spot (an orange suit, a red cap, a green shirt): that is the
+  // target, and its colour is what to look for.
+  const vivid = (img, px, py, r) => {
+    let best = null;
+    const st = Math.max(1, Math.round(img.w / 270));
+    for (let y = Math.max(1, Math.round(py - r)); y < Math.min(img.h - 1, py + r); y += st)
+      for (let x = Math.max(1, Math.round(px - r)); x < Math.min(img.w - 1, px + r); x += st) {
+        let s = 0;
+        for (const [ox, oy] of [[0, 0], [st, 0], [-st, 0], [0, st], [0, -st]]) {
+          const i = ((y + oy) * img.w + x + ox) * 4, c = [img.data[i], img.data[i + 1], img.data[i + 2]];
+          s += Math.max(...c) - Math.min(...c);
+        }
+        s = s / 5 - Math.hypot(x - px, y - py) / r * 25; // nearer wins a tie
+        if (!best || s > best.s) best = { s, x, y };
+      }
+    return best && best.s > 70 ? [best.x, best.y] : null;
+  };
+  const refs = targets.map((t, i) => {
+    try {
+      const sx = aimImg.w / w, v = vivid(aimImg, t[0] * sx, t[1] * sx, aimImg.w * 0.045); // small: a red TARGET arrow sits above the head
+      if (v) targets[i] = [v[0] / sx, v[1] / sx];
+      return mainColour(aimImg, targets[i][0] * sx, targets[i][1] * sx, Math.max(2, Math.round(aimImg.w / 180)));
+    } catch { return null; }
+  });
+  // Red pixels on the ring around the middle of the scope: the game marks a target under the crosshair that way.
+  const redRing = img => {
+    // The ring itself: pure red (an orange suit has too much green) and all the way round (at least 5 of 8 sides),
+    // not a red or orange patch of the target next to the middle (that fooled it once and it lifted without firing).
+    const sx = img.w / w, cx = cross[0] * sx, cy = cross[1] * sx, r0 = w * 0.026 * sx, r1 = w * 0.044 * sx;
+    const sect = new Array(8).fill(0);
+    for (let y = Math.floor(cy - r1); y <= cy + r1; y++) for (let x = Math.floor(cx - r1); x <= cx + r1; x++) {
+      const d = Math.hypot(x - cx, y - cy); if (d < r0 || d > r1) continue;
+      const i = (y * img.w + x) * 4, r = img.data[i], g = img.data[i + 1], b = img.data[i + 2];
+      if (r > 170 && g < 70 && b < 70 && r - g > 120) sect[Math.floor(((Math.atan2(y - cy, x - cx) + Math.PI) / (2 * Math.PI)) * 8) % 8]++;
+    }
+    const sides = sect.filter(c => c >= 2).length;
+    return sides >= 5 ? 12 + sides : sides;
+  };
+  const clampX = v => Math.max(w * 0.14, Math.min(w * 0.86, v)), clampY = v => Math.max(h * 0.3, Math.min(h * 0.78, v));
+  for (let ti = 0; ti < targets.length; ti++) {
+    let now = await P.grab();
+    let t = [...targets[ti]];
+    // The view has moved since Claude's screenshot (earlier shots of this command): move the point along with it.
+    if (ti > 0) { const sh = viewShift(greyBand(ref0, 0.25, 0.55), greyBand(now, 0.25, 0.55)); if (sh) t = [t[0] + sh[0] * w / ref0.w, t[1] + sh[1] * w / ref0.w]; }
+    let red = 0, tries = 0, drags = [];
+    // Try 1: drag exactly to Claude's point (a colour "refine" in the normal view pulled it onto police lights).
+    // Not red: the scope picture shows the target big and clear; its distance from the middle / zoomK is the next drag
+    // in the normal view. Lift (lifting does not fire), drag again. Never step inside the scope (4x swings, slid onto a cop).
+    if (ti > 0 && refs[ti]) { const sx = now.w / w, f = findNear(now, refs[ti], [t[0] * sx, t[1] * sx], now.w * 0.04); if (f) t = [f[0] / sx, f[1] / sx]; }
+    // A walking or running target: read its line first. Two normal-view looks 0.4 s apart give its speed; aim at the
+    // point on its line where it will be when the scope is up, and wait there: red makes the game fire by itself.
+    let ambush = false;
+    if (refs[ti]) {
+      const sx0 = now.w / w, p1 = findNear(now, refs[ti], [t[0] * sx0, t[1] * sx0], now.w * 0.06);
+      if (p1) {
+        const t1 = Date.now(); await sleep(400);
+        const im2 = await P.grab(), sx2 = im2.w / w, p2 = findNear(im2, refs[ti], [p1[0] / sx0 * sx2, p1[1] / sx0 * sx2], im2.w * 0.05);
+        if (p2) {
+          const dt = (Date.now() - t1) / 1000, v = [(p2[0] / sx2 - p1[0] / sx0) / dt, (p2[1] / sx2 - p1[1] / sx0) / dt];
+          const pos = [p2[0] / sx2, p2[1] / sx2];
+          if (Math.hypot(v[0], v[1]) > w * 0.03) { // really running: over about 32 px a second (standing still reads up to 30 from noise)
+            t = [pos[0] + v[0] * 1.3, pos[1] + v[1] * 1.3]; ambush = true;
+            drags.push(`runs ${v.map(Math.round)} px/s, aim ahead`);
+          } else t = pos;
+        }
+      }
+    }
+    let d = [t[0] - cross[0], t[1] - cross[1]];
+    for (; tries < maxDrags; tries++) {
+      drags.push(d.map(Math.round).join(','));
+      const a = [clampX(w * 0.6 - d[0] / 2), clampY(h * 0.62 - d[1] / 2)], b = [a[0] + d[0], a[1] + d[1]];
+      // Few, quick moves: the game auto-fires on ANY person under the crosshair (a cop too), so the drag must not linger.
+      const steps = [1, 2, 3].map(s => `input motionevent MOVE ${Math.round(a[0] + d[0] * s / 3)} ${Math.round(a[1] + d[1] * s / 3)}`).join('; ');
+      const tDown = Date.now();
+      await P.shell(`input motionevent DOWN ${Math.round(a[0])} ${Math.round(a[1])}; sleep 0.3; ${steps}; sleep 0.25`);
+      let z = null, seen = null, fin = [...b], prev = null, prevT = 0, moves = 0, lastMove = [0, 0];
+      // While holding (under about 2 s: a longer hold fires on lifting even on green): look; not red but the target is
+      // in the scope: ONE direct move to it (scope gap / zoomK, plus where a runner will be), look again. At most 2.
+      while (Date.now() - tDown < 1900) {
+        z = await P.grab();
+        red = redRing(z);
+        if (red >= 12) break;
+        if (ambush && tries === 0) continue; // waiting on its line for it to walk in
+        const zs = z.w / w;
+        const g = refs[ti] ? findNear(z, refs[ti], [cross[0] * zs, cross[1] * zs], z.w * 0.33) : null;
+        seen = g ? [g[0] / zs, g[1] / zs] : null;
+        if (onLook) { try { onLook(z, seen); } catch {} }
+        if (!seen || moves >= 2) break;
+        const now2 = Date.now();
+        let lead = [0, 0];
+        if (prev) { const dt = Math.max(150, now2 - prevT); lead = [0, 1].map(i => Math.max(-w * 0.08, Math.min(w * 0.08, (seen[i] - prev[i]) / dt * 450))); }
+        const m = [0, 1].map(i => (seen[i] - cross[i] + lead[i]) / zoomK);
+        if (Math.hypot(m[0], m[1]) < 2) { m[1] -= 3; }
+        const n = [fin[0] + m[0], fin[1] + m[1]];
+        await P.shell(`input motionevent MOVE ${Math.round((fin[0] + n[0]) / 2)} ${Math.round((fin[1] + n[1]) / 2)}; input motionevent MOVE ${Math.round(n[0])} ${Math.round(n[1])}; sleep 0.12`);
+        // After the move the target sits about zoomK x move nearer the middle: remember that, for its speed.
+        prev = [seen[0] - m[0] * zoomK, seen[1] - m[1] * zoomK]; prevT = Date.now();
+        fin = n; moves++; lastMove = m; seen = null;
+        drags.push(`move ${m.map(Math.round)}`);
+      }
+      if (red >= 12) { await sleep(400); await P.up(fin[0], fin[1]); break; } // red: the game fires by itself
+      await P.up(fin[0], fin[1]);
+      if (!seen && !prev) {
+        // Waited on its line and it did not come, or it was not found in the scope: measure again in the normal view.
+        if (tries + 1 >= maxDrags || !refs[ti]) { drags.push('not seen in the scope'); break; }
+        await sleep(350);
+        const im = await P.grab(), s3 = im.w / w;
+        const exp = [cross[0] + (t[0] - cross[0]) - d[0], cross[1] + (t[1] - cross[1]) - d[1]];
+        const q = findNear(im, refs[ti], [exp[0] * s3, exp[1] * s3], im.w * 0.12);
+        if (!q) { drags.push('lost it'); break; }
+        t = [q[0] / s3, q[1] / s3]; ambush = false;
+        d = [t[0] - cross[0], t[1] - cross[1]];
+        drags.push('measured again');
+        continue;
+      }
+      // Next drag from the normal view: the last gap seen in the scope / zoomK (if the hold ended on a move, that move
+      // already closed it, so use where the target was expected after it).
+      d = seen ? [(seen[0] - cross[0]) / zoomK, (seen[1] - cross[1]) / zoomK] : [(prev[0] - cross[0]) / zoomK, (prev[1] - cross[1]) / zoomK];
+      await sleep(400);
+    }
+    trace.push(`target ${ti + 1}: drags ${drags.join(' / ')}, ${red >= 12 ? 'RED (fired)' : 'never red'}`);
+    if (!fire) break;
+    shots++;
+    if (red >= 12) kills++;
+    await sleep(red >= 12 ? 3500 : 800); // the bullet camera plays after a hit
+    ref0 = await P.grab();
+  }
+  return {
+    trace, shots, kills,
+    said: `Snipe: ${shots} shot(s), ${kills} with the red mark on the target (likely hits). Take a shot and check the kill counter.`,
+  };
+}
+
 // Parse the drag arguments shared by all tools: points (fractions), an optional ms, "fling", "times=N", "tip tx ty".
 // Returns { pts (pixels), ms, fling, times, stroke } or { error }.
 export function parseDrag(rest, { w, h }) {

@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import * as mcli from './mobilecli.js';
+import { readJpeg } from './shot.js';
 
 // adb from ADB_PATH in .env, the copy setup.js downloads to ~/.gd-tools, the default Android SDK folders, or PATH.
 export function adbPath() {
@@ -20,6 +22,11 @@ export function adbPath() {
 }
 
 const ADB = adbPath();
+mcli.setAdb(ADB);
+
+// mobilecli (mobilecli.js) for screenshots, taps and swipes when it is there; adb otherwise.
+// fastEngine.prepare(): download it (setup, start of a run). fastEngine.stop(): hand the phone back. fastEngine.status().
+export const fastEngine = { prepare: mcli.ensure, stop: mcli.stop, status: mcli.status, usable: mcli.usable };
 
 export function adb(args, { binary = false, timeout = 30_000 } = {}) {
   if (!ADB) throw new Error('Phone tools (adb) are missing. Close the tool and open it again with the launcher; it downloads them.');
@@ -56,7 +63,15 @@ export const screencap = () => {
 // One screenshot as { w, h, data (RGBA) }. The raw format is about twice as fast as PNG (the phone does not compress:
 // about 1 s instead of 2 s on a Samsung A36). Raw header: width, height, pixel format (1 = RGBA_8888), and on newer
 // Android a colour space, 4 bytes each. Anything unexpected falls back to PNG.
+// With mobilecli: a quality 90 JPEG, about 0.3 s instead of 1 s (decoding included). Same size and orientation.
+export function fastShot() {
+  const jpg = mcli.run(['screenshot', '-f', 'jpeg', '-q', '90', '-o', '-'], { binary: true });
+  if (!jpg || jpg.length < 100) return null;
+  try { return readJpeg(jpg); } catch { return null; }
+}
 export function grab(readPng) {
+  const fast = fastShot();
+  if (fast) return fast;
   try {
     const raw = adb(['exec-out', 'screencap'], { binary: true, timeout: 15_000 });
     const w = raw.readUInt32LE(0), h = raw.readUInt32LE(4), fmt = raw.readUInt32LE(8), head = raw.length - w * h * 4;
@@ -94,11 +109,18 @@ export const getStayOn = () => adb(['shell', 'settings', 'get', 'global', 'stay_
 export const setStayOn = value => adb(['shell', 'settings', 'put', 'global', 'stay_on_while_plugged_in', String(value)]);
 export const wake = () => adb(['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
 
-export const tap = (x, y) => adb(['shell', 'input', 'tap', String(Math.round(x)), String(Math.round(y))]);
+export const tap = (x, y) => {
+  if (mcli.run(['io', 'tap', `${Math.round(x)},${Math.round(y)}`]) !== null) return '';
+  return adb(['shell', 'input', 'tap', String(Math.round(x)), String(Math.round(y))]);
+};
 // n quick taps on one spot in one shell call (about 60 ms each), for "tap 9 times fast" spots such as hidden dev panels.
 // Learned in GD Analytics Autopilot: 8 taps 300 ms apart were too slow to open a dev panel; this opens it in 0.6 s.
 export const rapidTap = (x, y, n) => adb(['shell', `for i in ${Array.from({ length: n }, (_, i) => i + 1).join(' ')}; do input tap ${Math.round(x)} ${Math.round(y)}; done`]);
-export const swipe = (x1, y1, x2, y2, ms = 300) => adb(['shell', 'input', 'swipe', ...[x1, y1, x2, y2].map(v => String(Math.round(v))), String(ms)]);
+export const swipe = (x1, y1, x2, y2, ms = 300) => {
+  const pts = [x1, y1, x2, y2].map(v => String(Math.round(v)));
+  if (mcli.run(['io', 'swipe', pts.join(','), '--duration', String(Math.round(ms))], { timeout: ms + 15_000 }) !== null) return '';
+  return adb(['shell', 'input', 'swipe', ...pts, String(ms)]);
+};
 // One finger kept down across several calls, so a move can look (screenshots) while it holds: aim, then fire on
 // release. Each is one shell call (about 0.1 to 0.2 s). Always end with touchUp.
 export const touchDown = (x, y) => adb(['shell', `input motionevent DOWN ${Math.round(x)} ${Math.round(y)}`]);
@@ -287,6 +309,7 @@ export const openStorePage = pkg => adb(['shell', 'am', 'start', '-a', 'android.
 
 // Native UI elements (works for the Play Store, not inside Unity games).
 export function uiNodes() {
+  mcli.stop(); // its phone helper holds the UI reader; uiautomator fails while it runs
   adb(['shell', 'uiautomator', 'dump', '/sdcard/hf-ui.xml'], { timeout: 20_000 });
   const xml = adb(['exec-out', 'cat', '/sdcard/hf-ui.xml']);
   return [...xml.matchAll(/<node [^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
