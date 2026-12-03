@@ -339,8 +339,6 @@ export async function shoot(P, { w, h, fire, mark = 'red', avoid = 'green', cros
   const k = Array.isArray(k0) && k0.length === 2 ? k0.map(v => (Number.isFinite(v) && Math.abs(v) > 0.1 ? v : null)) : [null, null];
   const t0 = Date.now(), trace = [];
   let fired = 0, hits = 0, missRow = 0, empty = 0, looks = 0, stuck = 0, lastErr = null, stop = null;
-  let dead = 0; // the game's dead zone (screen fraction): small drags below it do nothing. Found on the way.
-  let lock = null; // the target being aimed at, followed from look to look (re-picking each look made the aim swing)
   const sx = v => v * w, sy = v => v * h, c01 = v => Math.max(0.05, Math.min(0.95, v));
   while (!stop) {
     if (Date.now() - t0 > seconds * 1000) { stop = 'time is up'; break; }
@@ -354,21 +352,15 @@ export async function shoot(P, { w, h, fire, mark = 'red', avoid = 'green', cros
       await sleep(400); continue;
     }
     empty = 0;
-    let tgt = null;
-    if (lock) { // the locked target: the marks around the one nearest where it should be now
-      const near = marks.map(m => ({ m, d: Math.hypot(m.x - lock.x, (m.y - lock.y) * aspect) })).sort((a, b) => a.d - b.d)[0];
-      if (near && near.d < 0.1) tgt = pickTarget(marks.filter(m => Math.hypot(m.x - near.m.x, (m.y - near.m.y) * aspect) <= 0.07), { avoid: friends, cross: { x: near.m.x, y: near.m.y }, aspect });
-    }
-    if (!tgt) tgt = pickTarget(marks, { avoid: friends, near: friends[0] || null, cross: { x: cross[0], y: cross[1] }, aspect });
+    const tgt = pickTarget(marks, { avoid: friends, near: friends[0] || null, cross: { x: cross[0], y: cross[1] }, aspect });
     if (!tgt) { stop = `every ${mark} mark is next to the ${avoid} one: not firing`; break; }
-    lock = { x: tgt.x, y: tgt.y };
     const err = [tgt.x - cross[0], tgt.y - cross[1]];
     const off = Math.hypot(err[0], err[1] * aspect);
     if (off <= tol) {
       // On target. Never with the friendly one under the crosshair.
       if (friends.some(f => Math.hypot(f.x - cross[0], (f.y - cross[1]) * aspect) < 0.06)) { await sleep(300); continue; }
       await P.tap(sx(fire[0]), sy(fire[1]));
-      fired++; stuck = 0; lastErr = null; lock = null;
+      fired++; stuck = 0; lastErr = null;
       await sleep(afterShotMs);
       const after = findMarks(await P.grab(), isMark, { skip: skipAll() });
       looks++;
@@ -385,64 +377,26 @@ export async function shoot(P, { w, h, fire, mark = 'red', avoid = 'green', cros
     lastErr = off;
     // Aim: move the finger so the target moves onto the crosshair. Unknown k: a probe the way a map drags (k = 1),
     // then measured. At most 0.3 of the screen per drag, inside the play area.
-    // 70% of the way: the view keeps moving a little after the drag, and overshooting made the aim swing.
-    const want = err.map((e, i) => Math.max(-0.3, Math.min(0.3, k[i] === null ? -e * 0.5 : -0.7 * e / k[i])));
+    const want = err.map((e, i) => Math.max(-0.3, Math.min(0.3, k[i] === null ? -e * 0.5 : -e / k[i])));
     const start = [Math.max(0.2, Math.min(0.8, 0.5 - want[0] / 2)), Math.max(0.25, Math.min(0.8, 0.55 - want[1] / 2))];
     const end = [c01(start[0] + want[0]), c01(start[1] + want[1])];
     const mv = [end[0] - start[0], end[1] - start[1]];
     const band = greyBand(img);
-    const len = Math.hypot(mv[0], mv[1]);
-    if (dead > 0 && len > 0 && P.path) {
-      // Use up the dead zone first, then the real move: press, move dead in the same direction, then mv further.
-      const u = [mv[0] / len, mv[1] / len], pre = [c01(start[0] - u[0] * dead), c01(start[1] - u[1] * dead)];
-      await P.path([[sx(pre[0]), sy(pre[1])], [sx(start[0]), sy(start[1])], [sx(end[0]), sy(end[1])]], 320, Infinity);
-    } else await P.swipe(sx(start[0]), sy(start[1]), sx(end[0]), sy(end[1]), 220);
+    await P.swipe(sx(start[0]), sy(start[1]), sx(end[0]), sy(end[1]), 220);
     await sleep(settleMs);
     const img2 = await P.grab(); looks++;
     const sh = viewShift(band, greyBand(img2)); // pixels of img2
-    const now = findMarks(img2, isMark, { skip: skipAll() });
     // The view moved: marks still on the same spot are buttons or labels, not things in the game world.
-    if (sh && Math.hypot(sh[0] / img2.w, sh[1] / img2.h) > 0.03)
+    if (sh && Math.hypot(sh[0] / img2.w, sh[1] / img2.h) > 0.03) {
+      const now = findMarks(img2, isMark, { skip: skipAll() });
       for (const a of marks) if (now.some(b => sameSpot(a, b))) hud.push([a.x - 0.02, a.y - 0.035, a.x + 0.02, a.y + 0.035]);
-    // How far the view moved per finger fraction, per axis. First from the target itself: where did it go? (The whole
-    // picture's shift misses turns: a gunship that orbits turns sideways instead of sliding, Gunship Air Strike gave
-    // x 0.02 while the target moved 2 times the finger.) The guess for where it went: the known k, else the other
-    // axis's k, else either way (the nearest mark wins).
-    const guess = i => (k[i] !== null ? [k[i]] : k[1 - i] !== null ? [k[1 - i]] : [-1.5, 1.5]);
-    let seen = null;
-    for (const gx of guess(0)) for (const gy of guess(1)) {
-      const px = tgt.x + gx * mv[0], py = tgt.y + gy * mv[1];
-      for (const m of now) {
-        const d = Math.hypot(m.x - px, (m.y - py) * aspect);
-        if (d < 0.12 && (!seen || d < seen.d)) seen = { d, m };
-      }
-    }
-    const obs = [null, null];
-    if (seen) for (const i of [0, 1]) {
-      const moved = i ? seen.m.y - tgt.y : seen.m.x - tgt.x;
-      if (Math.abs(mv[i]) >= 0.03 && Math.abs(moved) >= 0.01) obs[i] = moved / mv[i];
     }
     if (sh) for (const i of [0, 1]) {
-      if (obs[i] !== null) continue;
       const finger = mv[i] * (i ? h : w), moved = sh[i] * (i ? h / img2.h : w / img2.w);
-      if (Math.abs(finger) >= w * 0.02 && Math.abs(moved) >= 3) obs[i] = moved / finger;
-    }
-    // A small drag (with k known) that moved the target far less than expected: the game ignores small drags.
-    if (!dead && len < 0.05 && k[0] !== null && seen) {
-      const want = Math.hypot(k[0] * mv[0], (k[1] ?? k[0]) * mv[1] * aspect);
-      const got = Math.hypot(seen.m.x - tgt.x, (seen.m.y - tgt.y) * aspect);
-      if (want > 0.02 && got < want * 0.35) { dead = 0.03; trace.push('small drags do nothing here: using a dead zone of 0.03'); }
-    }
-    for (const i of [0, 1]) if (obs[i] !== null && !(len < 0.05 && dead)) {
-      const kk = Math.max(-6, Math.min(6, obs[i]));
+      if (Math.abs(finger) < w * 0.02 || Math.abs(moved) < 3) continue;
+      const kk = Math.max(-6, Math.min(6, moved / finger));
       k[i] = k[i] === null ? kk : (k[i] * 2 + kk) / 3;
     }
-    // Look controls move the same both ways: use the larger reading for both (a turn reads smaller, never larger).
-    if (k[0] !== null || k[1] !== null) {
-      const big = [k[0], k[1]].filter(v => v !== null).sort((a, b) => Math.abs(b) - Math.abs(a))[0];
-      if (Math.abs(big) >= 0.3) { k[0] = big; k[1] = big; }
-    }
-    if (lock) lock = { x: tgt.x + (k[0] ?? 0) * mv[0], y: tgt.y + (k[1] ?? 0) * mv[1] }; // where the target should be now
     trace.push(`aim: target ${tgt.x.toFixed(2)} ${tgt.y.toFixed(2)} (${tgt.members}), drag ${mv.map(v => v.toFixed(2)).join(' ')}, k ${k.map(v => (v === null ? '-' : v.toFixed(2))).join(' ')}`);
   }
   const secs = Math.round((Date.now() - t0) / 1000);
