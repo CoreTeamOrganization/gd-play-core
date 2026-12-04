@@ -425,7 +425,7 @@ export function versionCode(pkg) {
 }
 
 // Apps a tester could test: installed by the user (not system), with a launcher icon, minus well-known non-game apps.
-// Newest install or update first. Each: { pkg, versionName, versionCode, updated (ms), installer }.
+// Newest install or update first. Each: { pkg, name, versionName, versionCode, updated (ms), installer }.
 const NOT_GAMES = /^(com\.(samsung|sec|google|android|microsoft|facebook\.(katana|orca)|whatsapp|instagram\.android|twitter\.android|zhiliaoapp|snapchat|spotify|netflix|amazon|linkedin|skype|adobe|dropbox|opera|brave|duckduckgo|mozilla|truecaller|viber|discord|slack|zoom|anydesk|teamviewer|oneplus|miui|xiaomi|huawei|oppo|vivo|coloros|realme|motorola|lge|sonymobile|qualcomm)|org\.(mozilla|telegram)|us\.zoom|tv\.twitch|net\.whatsapp)/;
 export function installedApps() {
   const third = new Set(adb(['shell', 'pm', 'list', 'packages', '-3']).split('\n').map(l => l.trim().replace(/^package:/, '')).filter(Boolean));
@@ -440,6 +440,11 @@ export function installedApps() {
     const updated = Date.parse((get(/lastUpdateTime=([\d-]+ [\d:]+)/) || '').replace(' ', 'T')) || 0;
     apps.push({ pkg, versionName: get(/versionName=(\S+)/), versionCode: Number(get(/versionCode=(\d+)/)) || null, updated, installer: get(/installerPackageName=(\S+)/) });
   }
+  // App names: adb cannot read them, mobilecli can (one call for all apps). Without it, name stays null.
+  try {
+    const names = Object.fromEntries((JSON.parse(mcli.run(['apps', 'list'], { timeout: 30_000 }) || '{}').data || []).map(a => [a.packageName, a.appName]));
+    for (const a of apps) a.name = names[a.pkg] || null;
+  } catch {}
   return apps.sort((a, b) => b.updated - a.updated);
 }
 
