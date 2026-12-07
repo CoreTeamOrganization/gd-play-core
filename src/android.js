@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import * as mcli from './mobilecli.js';
 import { readJpeg } from './shot.js';
 
@@ -28,11 +28,41 @@ mcli.setAdb(ADB);
 // fastEngine.prepare(): download it (setup, start of a run). fastEngine.stop(): hand the phone back. fastEngine.status().
 export const fastEngine = { prepare: mcli.ensure, stop: mcli.stop, status: mcli.status, usable: mcli.usable };
 
+// Phones that refuse input from the computer. "adb shell input ..." still ends with success there: the refusal is only
+// in its text, so a tap silently did nothing. Learned on a Xiaomi (HyperOS, Android 16): taps, swipes and pm clear all
+// need "USB debugging (Security settings)", and that switch needs a SIM card in the phone.
+export const INPUT_BLOCKED = 'The phone does not allow taps from the computer, so it cannot be tested this way. On Xiaomi, Redmi and POCO phones: Settings, Additional settings, Developer options, turn on "USB debugging (Security settings)" (it needs a SIM card in the phone and a Mi account), then unplug the phone and plug it back in. Without it, use another phone, or I play.';
+export const CLEAR_BLOCKED = 'The phone does not allow clearing a game\'s data from the computer. On Xiaomi, Redmi and POCO phones turn on "USB debugging (Security settings)" in Developer options (it needs a SIM card in the phone), or turn off "Start as a new player".';
+const blocked = (text, code) => Object.assign(new Error(text), { code });
+const INPUT_REFUSED = /INJECT_EVENTS|Injecting input events requires/i;
+
 export function adb(args, { binary = false, timeout = 30_000 } = {}) {
   if (!ADB) throw new Error('Phone tools (adb) are missing. Close the tool and open it again with the launcher; it downloads them.');
   const serial = process.env.ANDROID_SERIAL && args[0] !== '-s' ? ['-s', process.env.ANDROID_SERIAL] : [];
-  const out = execFileSync(ADB, [...serial, ...args], { timeout, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); // stderr kept on the error, never printed
-  return binary ? out : out.toString().trim();
+  // spawnSync rather than execFileSync: stderr is read on success too (where a phone writes a refused input).
+  const r = spawnSync(ADB, [...serial, ...args], { timeout, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (r.error) throw r.error; // not started, or the timeout (code ETIMEDOUT), as before
+  const err = r.stderr?.length ? r.stderr.toString() : '';
+  if (args[0] === 'shell' && !binary && INPUT_REFUSED.test(`${err}\n${r.stdout}`)) throw blocked(INPUT_BLOCKED, 'INPUT_BLOCKED');
+  if (r.status !== 0) { // stderr kept on the error, never printed
+    const e = new Error(`Command failed: ${ADB} ${[...serial, ...args].join(' ')}\n${err}`);
+    throw Object.assign(e, { status: r.status, signal: r.signal, stderr: r.stderr, stdout: r.stdout });
+  }
+  return binary ? r.stdout : r.stdout.toString().trim();
+}
+
+// Before Claude plays: may the computer send taps? { ok, message }. Xiaomi keeps the switch in a system property, so
+// it is read without touching the screen; other phones get one key press that does nothing (KEYCODE_UNKNOWN).
+export function inputCheck() {
+  try {
+    const flag = adb(['shell', 'getprop', 'persist.security.adbinput'], { timeout: 10_000 });
+    if (flag === '0') return { ok: false, message: INPUT_BLOCKED };
+    adb(['shell', 'input', 'keyevent', '0'], { timeout: 10_000 });
+    return { ok: true };
+  } catch (e) {
+    if (e.code === 'INPUT_BLOCKED') return { ok: false, message: INPUT_BLOCKED };
+    return { ok: true, note: e.message }; // could not check (a busy phone, an old Android): play and see
+  }
 }
 
 // All attached devices with their state: device (ready), unauthorized (accept the prompt on the phone), offline.
@@ -92,7 +122,11 @@ export function focusedWindow() {
 export const forceStop = pkg => adb(['shell', 'am', 'force-stop', pkg]);
 // Wipe the game's data so it starts like a fresh install (tutorial and first-launch screens show again). Progress is lost.
 export function clearData(pkg) {
-  if (!/Success/i.test(adb(['shell', 'pm', 'clear', pkg], { timeout: 60_000 }))) throw new Error('the game data could not be cleared');
+  let out;
+  try { out = adb(['shell', 'pm', 'clear', pkg], { timeout: 60_000 }); }
+  catch (e) { if (/CLEAR_APP_USER_DATA/.test(`${e.message} ${e.stderr || ''}`)) throw blocked(CLEAR_BLOCKED, 'CLEAR_BLOCKED'); throw e; }
+  if (/CLEAR_APP_USER_DATA/.test(out)) throw blocked(CLEAR_BLOCKED, 'CLEAR_BLOCKED');
+  if (!/Success/i.test(out)) throw new Error('the game data could not be cleared');
 }
 // Installed version name, for example "1.0.2". Null when it cannot be read.
 export function appVersion(pkg) {
@@ -133,7 +167,7 @@ export function hold(x1, y1, x2, y2, ms) {
   const mid = [Math.round((x1 + x2) / 2), Math.round((y1 + y2) / 2)].join(' ');
   const script = `input motionevent DOWN ${a} ${b}; input motionevent MOVE ${mid}; input motionevent MOVE ${c} ${e}; sleep ${(ms / 1000).toFixed(2)}; input motionevent UP ${c} ${e}`;
   try { adb(['shell', script], { timeout: ms + 20_000 }); }
-  catch { swipe(x1, y1, x2, y2, ms); }
+  catch (e) { if (e.code === 'INPUT_BLOCKED') throw e; swipe(x1, y1, x2, y2, ms); }
 }
 // Press at the first point, move through all the points without lifting, release. One shell call, so the finger
 // stays down the whole time. Each "input motionevent" takes the phone about MOVE_MS, so the path is cut into
@@ -161,7 +195,8 @@ export function pressPath(pts, ms, maxStepPx = Infinity, { fling = false } = {})
     ...out.slice(1).map(([x, y]) => `input motionevent MOVE ${r(x)} ${r(y)}`),
     ...(fling ? [] : ['sleep 0.3']), `input motionevent UP ${r(last[0])} ${r(last[1])}`].join('; ');
   try { adb(['shell', script], { timeout: out.length * MOVE_MS * 3 + 30_000 }); }
-  catch {
+  catch (e) {
+    if (e.code === 'INPUT_BLOCKED') throw e;
     const each = Math.max(100, Math.round(ms / (pts.length - 1)));
     for (let i = 1; i < pts.length; i++) swipe(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1], each);
   }
