@@ -170,7 +170,7 @@ export function runScreen({ cfg, seconds, w, h, dir, swipe = {}, onEvent = () =>
     const follows = cfg.camera !== 'fixed', mid = Math.floor(cfg.lanes / 2);
     let cur = follows ? mid : Number.isInteger(cfg.start) ? cfg.start : mid;
     const ctl = controller(cfg.control, w, h, swipe), cooldown = cfg.cooldown || (follows ? 450 : 300);
-    let frames = 0, swipes = 0, lastSwipe = 0, lowSince = 0, lastSave = -1, ended = null, done = false, side = 0;
+    let frames = 0, swipes = 0, lastSwipe = 0, lowSince = 0, lastSave = -1, ended = null, done = false, side = 0, lastDir = 0, mineBlocked = 0;
     const finish = why => {
       if (done) return; done = true; ended = ended || why;
       clearTimeout(timer); clearTimeout(firstFrame);
@@ -179,7 +179,9 @@ export function runScreen({ cfg, seconds, w, h, dir, swipe = {}, onEvent = () =>
       const secs = (Date.now() - t0) / 1000;
       let sheetJpg = null;
       try { if (saved.length) sheetJpg = sheet(saved.map(s => readJpeg(s.jpg)), saved.map(s => s.t), { cols: Math.min(6, saved.length), bottom: 1 }); } catch {}
-      resolve({ ok: frames > 0, mode: 'screen', seconds: Math.round(secs * 10) / 10, fps: Math.round(frames / secs * 10) / 10, swipes, lane: follows ? `${side > 0 ? '+' : ''}${side} from the start` : cur, ended, events: events.slice(-25), sheet: sheetJpg });
+      // The character's own lane blocked right in front on most frames: near is on the character, not above it.
+      const warning = frames > 20 && mineBlocked / frames > 0.6 ? 'Your own lane read as blocked right in front on most frames: near is probably on the character. Run lanes again with near higher up (a smaller number), just above its head.' : null;
+      resolve({ ok: frames > 0, mode: 'screen', ...(warning ? { warning } : {}), seconds: Math.round(secs * 10) / 10, fps: Math.round(frames / secs * 10) / 10, swipes, lane: follows ? `${side > 0 ? '+' : ''}${side} from the start` : cur, ended, events: events.slice(-25), sheet: sheetJpg });
     };
     const p = stream({ scale: cfg.scale || 0.3, fps: cfg.fps || 20 }, jpg => {
       if (done) return;
@@ -192,10 +194,14 @@ export function runScreen({ cfg, seconds, w, h, dir, swipe = {}, onEvent = () =>
       // Mostly not track for over 1.5 s: a fail screen, a popup or an ad. Stop and let Claude look.
       if (trackShare < 0.25) { lowSince = lowSince || now; if (now - lowSince > 1500) { ended = `the track was covered at ${t} s (a fail screen, popup or ad?)`; return finish(); } }
       else lowSince = 0;
+      if (clear[cur] < 0.1) mineBlocked++;
       if (now - lastSwipe < cooldown) return; // the move (and the camera) is still settling
       const to = decide(clear, cur, cfg);
       if (to !== cur) {
         const dirn = Math.sign(to - cur);
+        // No zig-zag: going straight back the way it just came needs the other side to be clearly better.
+        if (dirn === -lastDir && now - lastSwipe < 1500 && clear[to] - clear[cur] < 0.4) return;
+        lastDir = dirn;
         ctl.move(dirn);
         events.push({ t, from: cur, to, clear: clear.map(c => Math.round(c * 100) / 100) });
         onEvent(events[events.length - 1]);
