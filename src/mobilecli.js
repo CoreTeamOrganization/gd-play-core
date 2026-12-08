@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 
 export const VERSION = '1.0.23';
 // dist.integrity of @mobilenext/mobilecli-<platform>@VERSION on registry.npmjs.org
@@ -146,6 +146,14 @@ export function run(args, { binary = false, timeout = 15_000 } = {}) {
     }
     return null;
   }
+}
+
+// Start a long-running command (the screen stream for follow) or a quick one without blocking (swipes while the
+// stream runs). Returns the child process, or null when mobilecli is not usable.
+export function start(args) {
+  if (!usable()) return null;
+  const device = process.env.ANDROID_SERIAL ? ['--device', process.env.ANDROID_SERIAL] : [];
+  try { return spawn(binPath(), [...args, ...device], { env: env(), stdio: ['ignore', 'pipe', 'pipe'] }); } catch { return null; }
 }
 
 // Hand the phone back (its UI reader) and stop the daemon. Safe to call any time.

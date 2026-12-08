@@ -64,9 +64,11 @@ run a plan. These rules are for any runner; the numbers in the examples are only
 - Controls: hold and drag (the character follows the finger sideways while it is down), swipes (left, right, up to
   jump, down to slide), or taps. Drag: the character moves by how far the finger moves, not to where it is.
   Calibrate: steer 0.5 0.3 0.6 1.5 freeze, and see how far 0.1 of finger moved it.
-  Test BOTH in the first seconds, never assume: one steer, then one quick sideways swipe. If steer did not move the
-  character but the swipe did, it is a LANE game: each swipe moves one lane, steer does nothing, so plan in lanes
-  (which lane is free at each obstacle) and swipe just before it. Write the control as a note at once.
+  Test BOTH in the first seconds, never assume: one steer, then one quick sideways swipe. Check two things on the
+  screenshots: does it move FORWARD, and does it move sideways? Some games move forward only while a finger is held
+  (hold and drag: the steer's first leg must already move the finger, steer 0.5 0.3 0.6 2, or nothing happens). In
+  others a swipe hops one lane (a LANE game: plan in lanes, swipe just before each obstacle). A swipe that only
+  nudges the character while it stands still means hold and drag. Write the control as a note at once.
   If the game shows an ad when it comes back from freeze, do not use freeze in it (write that note too).
 - Kind: a) score or crowd runner: gates (+20, x2), crowds, hazards that take only part of your crowd or score;
   mistakes cost a little, so play it properly. b) dodge runner: one hit ends the run; you will die fast, that is fine.
