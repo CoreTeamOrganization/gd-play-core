@@ -111,6 +111,14 @@ takes 3 to 6 s while the game runs). A human player learns the level, then plays
   wide, take the route that loses the least; do not chase a perfect run.
 - Timing: a hazard just above the character still needs about half a second to pass. Dodge after it passes, not
   before. Slide away and back in one steer (steer 0.5 0.3 0.3 0.6 0.45 0.6 freeze: hold, left, back a bit).
+- Moving hazards (sliding blocks, swinging hammers, spinning bars, cars, people walking across): one screenshot cannot
+  show which way they move, two can. Before you plan past one, compare the last two or three "during" frames (or the
+  scout sheet, about one frame a second): where was it, where is it now, so which way and how fast does it move?
+  Then work out where it will be when you reach it (the seconds until you reach it, from the speed note), not where it
+  is now. Pass on the side it is moving AWAY from (behind it): a block moving left to right means go left of it, after
+  it has crossed; never go to the side it is moving towards. Back-and-forth movers repeat: note their period ("hammer
+  at 7 s swings every 2 s, gap on the left first") in the map note and time the pass for the open moment. Write the
+  direction in your plan, for example "saw at 0.6 moving right, fast: stay at 0.3 for 2 s".
 - Read where the character or crowd really is on each screenshot before you plan. Fights, walls and slopes push it.
 - A big crowd is wider than a narrow path: keep it on the widest part and accept losing a few at the sides.
 
