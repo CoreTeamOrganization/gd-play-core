@@ -35,6 +35,9 @@ export const INPUT_BLOCKED = 'The phone does not allow taps from the computer, s
 export const CLEAR_BLOCKED = 'The phone does not allow clearing a game\'s data from the computer. On Xiaomi, Redmi and POCO phones turn on "USB debugging (Security settings)" in Developer options (it needs a SIM card in the phone), or turn off "Start as a new player".';
 const blocked = (text, code) => Object.assign(new Error(text), { code });
 const INPUT_REFUSED = /INJECT_EVENTS|Injecting input events requires/i;
+// Only commands that send input are checked: other output can name the permission too (dumpsys package lists
+// android.permission.INJECT_EVENTS), which once made reading the installed games fail on every phone.
+const SENDS_INPUT = /(^|[;&|]\s*|\bdo\s+)input\s/;
 
 export function adb(args, { binary = false, timeout = 30_000 } = {}) {
   if (!ADB) throw new Error('Phone tools (adb) are missing. Close the tool and open it again with the launcher; it downloads them.');
@@ -43,7 +46,7 @@ export function adb(args, { binary = false, timeout = 30_000 } = {}) {
   const r = spawnSync(ADB, [...serial, ...args], { timeout, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   if (r.error) throw r.error; // not started, or the timeout (code ETIMEDOUT), as before
   const err = r.stderr?.length ? r.stderr.toString() : '';
-  if (args[0] === 'shell' && !binary && INPUT_REFUSED.test(`${err}\n${r.stdout}`)) throw blocked(INPUT_BLOCKED, 'INPUT_BLOCKED');
+  if (args[0] === 'shell' && !binary && SENDS_INPUT.test(args.slice(1).join(' ')) && INPUT_REFUSED.test(`${err}\n${r.stdout}`)) throw blocked(INPUT_BLOCKED, 'INPUT_BLOCKED');
   if (r.status !== 0) { // stderr kept on the error, never printed
     const e = new Error(`Command failed: ${ADB} ${[...serial, ...args].join(' ')}\n${err}`);
     throw Object.assign(e, { status: r.status, signal: r.signal, stderr: r.stderr, stdout: r.stdout });
