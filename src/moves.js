@@ -445,3 +445,91 @@ export async function waitUntil(P, max) {
   }
   return Math.round((Date.now() - t0) / 1000);
 }
+
+// Aim line math (kick, slingshot and throw games that draw a short dotted path while you hold): find the white dots,
+// fit the flight curve (y = a x^2 + b x + c on the screen: gravity) and extend it past where the game stops drawing.
+// One Kick Zibo Level 7: the dots stop in mid-air long before the goal, so Claude guessed the landing; with the
+// curve drawn to the end it can see where the ball goes. Draws the extension into img (magenta dots) and returns
+// { dots, at(x) -> y, said } or null when fewer than 5 dots are found. Ignores obstacles: the ball still bounces off walls.
+export function aimPath(img, { from = null } = {}) {
+  const { w, h, data } = img, seen = new Uint8Array(w * h);
+  const white = i => data[i * 4] >= 238 && data[i * 4 + 1] >= 238 && data[i * 4 + 2] >= 238;
+  const minR = w * 0.004, maxR = w * 0.022, blobs = [];
+  const y0 = Math.floor(h * 0.15), y1 = Math.floor(h * 0.95); // skip the HUD
+  for (let y = y0; y < y1; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (seen[i] || !white(i)) continue;
+    let n = 0, sx = 0, sy = 0, x0 = x, x1 = x, ya = y, yb = y;
+    const stack = [i]; seen[i] = 1;
+    while (stack.length && n < 4000) {
+      const j = stack.pop(), jx = j % w, jy = (j - jx) / w;
+      n++; sx += jx; sy += jy;
+      if (jx < x0) x0 = jx; if (jx > x1) x1 = jx; if (jy < ya) ya = jy; if (jy > yb) yb = jy;
+      for (const k of [j - 1, j + 1, j - w, j + w]) if (k >= 0 && k < w * h && !seen[k] && white(k)) { seen[k] = 1; stack.push(k); }
+    }
+    const bw = x1 - x0 + 1, bh = yb - ya + 1;
+    if (n >= 4000 || bw < minR * 2 || bw > maxR * 2 || bh > maxR * 2 || bw / bh > 1.6 || bh / bw > 1.6) continue;
+    if (n < 0.55 * bw * bh) continue; // a filled round dot, not a thin outline or text
+    blobs.push({ x: sx / n, y: sy / n, r: bw / 2 });
+  }
+  if (blobs.length < 5) return null;
+  // Keep the longest chain of dots with even spacing (the aim line), not stray white spots.
+  blobs.sort((p, q) => p.x - q.x);
+  const near = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) < w * 0.06;
+  let best = [];
+  for (let s = 0; s < blobs.length; s++) {
+    const chain = [blobs[s]];
+    for (let t = s + 1; t < blobs.length; t++) if (near(chain.at(-1), blobs[t])) chain.push(blobs[t]);
+    if (chain.length > best.length) best = chain;
+  }
+  if (best.length < 5) return null;
+  // least squares for y = a x^2 + b x + c (x scaled to 0..1 for stability)
+  const X = best.map(p => p.x / w), Y = best.map(p => p.y / h);
+  const S = k => X.reduce((s, x) => s + x ** k, 0), T = k => X.reduce((s, x, i) => s + x ** k * Y[i], 0);
+  const M = [[S(4), S(3), S(2)], [S(3), S(2), S(1)], [S(2), S(1), best.length]], V = [T(2), T(1), T(0)];
+  const det = m => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const D = det(M);
+  if (!D) return null;
+  const col = k => M.map((row, r) => row.map((v, c) => (c === k ? V[r] : v)));
+  const [a, b, c] = [0, 1, 2].map(k => det(col(k)) / D);
+  const at = x => a * x * x + b * x + c;
+  // which way the ball flies: away from where the finger pressed (or from the lowest dot end)
+  const first = from ? (Math.abs(from[0] - X[0]) < Math.abs(from[0] - X.at(-1)) ? 0 : 1) : (Y[0] > Y.at(-1) ? 0 : 1);
+  const dir = first === 0 ? 1 : -1, xEnd = dir > 0 ? X.at(-1) : X[0];
+  const r = Math.max(3, Math.round(best[0].r)), pts = [];
+  for (let x = xEnd + dir * 0.02; x > 0 && x < 1; x += dir * 0.02) {
+    const y = at(x);
+    if (y > 0.97) break;
+    pts.push([x, y]);
+    const cx = Math.round(x * w), cy = Math.round(y * h);
+    for (let yy = -r; yy <= r; yy++) for (let xx = -r; xx <= r; xx++) {
+      if (xx * xx + yy * yy > r * r) continue;
+      const px = cx + xx, py = cy + yy;
+      if (px < 0 || py < 0 || px >= w || py >= h) continue;
+      const j = (py * w + px) * 4; data[j] = 255; data[j + 1] = 0; data[j + 2] = 255;
+    }
+  }
+  const apex = a > 0 ? -b / (2 * a) : null;
+  const tbl = [];
+  for (let k = 1; k <= 9; k++) { const x = k / 10; if (dir > 0 ? x > xEnd : x < xEnd) { const y = at(x); if (y > 0 && y < 1) tbl.push(`x ${x.toFixed(1)}: y ${y.toFixed(2)}`); } }
+  const endPt = dir > 0 ? [X.at(-1), Y.at(-1)] : [X[0], Y[0]];
+  const said = `Aim math: ${best.length} white dots found. The WHITE dots end at ${endPt[0].toFixed(2)} ${endPt[1].toFixed(2)}: many games stop drawing where the ball first HITS something, so look at what is there. If an obstacle, character or moving part is at that end, the ball hits it and the magenta part is NOT where it goes. `
+    + 'The MAGENTA dots continue the curve by maths only where nothing is in the way (they ignore walls and obstacles). '
+    + (apex !== null && apex > 0 && apex < 1 ? `Highest point at x ${apex.toFixed(2)}, y ${at(apex).toFixed(2)}. ` : '')
+    + (tbl.length ? `Where the curve goes: ${tbl.join(', ')}. ` : '')
+    + 'Compare with the goal opening and the obstacles: the curve must pass over them and drop into the goal. Farther finger = bigger curve.';
+  const start = dir > 0 ? [X[0], Y[0]] : [X.at(-1), Y.at(-1)];
+  return { dots: best.length, a, b, c, at, said, pts, start };
+}
+
+// A small yellow target ring drawn where Claude put the imaginary dot.
+export function drawTarget(img, x, y) {
+  const { w, data } = img, R = Math.max(8, Math.round(w * 0.018)), cx = Math.round(x * img.w), cy = Math.round(y * img.h);
+  for (let yy = -R; yy <= R; yy++) for (let xx = -R; xx <= R; xx++) {
+    const d = Math.hypot(xx, yy);
+    if (d > R || d < R - 4) continue;
+    const px = cx + xx, py = cy + yy;
+    if (px < 0 || py < 0 || px >= w || py >= img.h) continue;
+    const j = (py * w + px) * 4; data[j] = 255; data[j + 1] = 220; data[j + 2] = 0;
+  }
+}
