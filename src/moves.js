@@ -533,3 +533,100 @@ export function drawTarget(img, x, y) {
     const j = (py * w + px) * 4; data[j] = 255; data[j + 1] = 220; data[j + 2] = 0;
   }
 }
+
+// A yellow target marker (a small gold diamond or ring, often with a distance like "37m" and an arrow beside it) that
+// games draw over the world to show where to go. Returns { x, y } (0 to 1) of the best one, or null. Gold pixels are
+// grouped into blobs; a marker is small, about square and hollow (an outline), and a row of several same-height
+// blobs is text, not a marker. prev (the last marker) picks the nearest one when there are several.
+export function findMarker(img, { prev = null, top = 0.1 } = {}) {
+  const { w, h, data } = img, ch = data.length / (w * h);
+  const S = Math.max(1, Math.round(w / 585)), W = Math.floor(w / S), H = Math.floor(h / S);
+  const m = new Uint8Array(W * H);
+  for (let y = Math.floor(H * top); y < H; y++) for (let x = 0; x < W; x++) {
+    const o = ((y * S) * w + x * S) * ch, r = data[o], g = data[o + 1], b = data[o + 2];
+    if (r > 215 && g > 140 && g < 225 && b < 110 && r - b > 140 && r - g < 90) m[y * W + x] = 1;
+  }
+  const seen = new Uint8Array(W * H), blobs = [];
+  for (let i = 0; i < W * H; i++) if (m[i] && !seen[i]) {
+    let n = 0, x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1; const st = [i]; seen[i] = 1;
+    while (st.length) {
+      const j = st.pop(), x = j % W, y = (j / W) | 0; n++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+        const k = yy * W + xx; if (m[k] && !seen[k]) { seen[k] = 1; st.push(k); }
+      }
+    }
+    if (n < 8) continue;
+    blobs.push({ x: (x0 + x1 + 1) / 2 / W, y: (y0 + y1 + 1) / 2 / H, bw: (x1 - x0 + 1) / W, bh: (y1 - y0 + 1) * S / w, fill: n / ((x1 - x0 + 1) * (y1 - y0 + 1)), n });
+  }
+  let c = blobs.filter(b => b.bw >= 0.014 && b.bw <= 0.036 && b.bh >= 0.014 && b.bh <= 0.036 && b.bw / b.bh > 0.7 && b.bw / b.bh < 1.45 && b.fill >= 0.22 && b.fill <= 0.5);
+  c = c.filter(b => blobs.filter(o => o.n > 10 && Math.abs(o.y - b.y) < 0.012).length < 3); // a row of letters is text
+  if (!c.length) return null;
+  if (prev) c.sort((a, b) => Math.hypot(a.x - prev.x, a.y - prev.y) - Math.hypot(b.x - prev.x, b.y - prev.y));
+  else { // the flying prop itself sits near the middle (the camera follows it): a yellow prop there is not the marker
+    const onProp = b => Math.abs(b.x - 0.5) < 0.06 && b.y > 0.25 && b.y < 0.55;
+    c.sort((a, b) => (onProp(a) - onProp(b)) || (b.n - a.n));
+  }
+  return { x: c[0].x, y: c[0].y };
+}
+
+// A ring of any colour at x y (0 to 1), for pictures that show what a tool saw.
+export function drawRing(img, x, y, rgb = [0, 255, 255], r = 0.022) {
+  const { w, data } = img, ch = data.length / (w * img.h), R = Math.max(8, Math.round(w * r)), cx = Math.round(x * w), cy = Math.round(y * img.h);
+  for (let yy = -R; yy <= R; yy++) for (let xx = -R; xx <= R; xx++) {
+    const d = Math.hypot(xx, yy);
+    if (d > R || d < R - Math.max(3, R / 6)) continue;
+    const px = cx + xx, py = cy + yy;
+    if (px < 0 || py < 0 || px >= w || py >= img.h) continue;
+    const j = (py * w + px) * ch; data[j] = rgb[0]; data[j + 1] = rgb[1]; data[j + 2] = rgb[2];
+  }
+}
+
+// Gate runners (pick the right gate of each pair): the gate panels ahead and the runner's x.
+// Panels are bright green (the right choice in Build A Doll) or bright red (wrong); each is a big blob of one of
+// those colours. Returns [{ x, x0, x1, bottom, top, good }] in 0 to 1, nearest first.
+export function findGates(img, { top = 0.2, bottom = 0.75 } = {}) {
+  const { w, h, data } = img, ch = data.length / (w * h);
+  const S = Math.max(1, Math.round(w / 270)), W = Math.floor(w / S), H = Math.floor(h / S);
+  const m = new Uint8Array(W * H); // 1 green panel, 2 red panel
+  for (let y = Math.floor(H * top); y < Math.floor(H * bottom); y++) for (let x = 0; x < W; x++) {
+    const o = ((y * S) * w + x * S) * ch, r = data[o], g = data[o + 1], b = data[o + 2];
+    if (g > 200 && r < 130 && b < 150 && g - r > 110 && g - b > 90) m[y * W + x] = 1;
+    else if (r > 215 && g < 85 && b < 95) m[y * W + x] = 2;
+  }
+  const seen = new Uint8Array(W * H), out = [];
+  for (let i = 0; i < W * H; i++) if (m[i] && !seen[i]) {
+    const c = m[i]; let n = 0, x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1; const st = [i]; seen[i] = 1;
+    while (st.length) {
+      const j = st.pop(), x = j % W, y = (j / W) | 0; n++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const k of [j - 1, j + 1, j - W, j + W]) if (k >= 0 && k < W * H && m[k] === c && !seen[k]) { seen[k] = 1; st.push(k); }
+    }
+    const bw = (x1 - x0 + 1) / W;
+    if (bw < 0.05 || n < 12) continue; // cash notes and specks
+    out.push({ x: (x0 + x1 + 1) / 2 / W, x0: x0 / W, x1: (x1 + 1) / W, top: y0 / H, bottom: (y1 + 1) / H, good: c === 1 });
+  }
+  return out.sort((a, b) => b.bottom - a.bottom);
+}
+
+// The runner's x in a band (default 0.45 to 0.66 of the height): the median of pixels that are not the pale track,
+// grey road, sky or a gate panel. Returns null when too few.
+export function findRunnerX(img, { y0 = 0.45, y1 = 0.66, track = null } = {}) {
+  const { w, h, data } = img, ch = data.length / (w * h), xs = [];
+  const S = Math.max(1, Math.round(w / 270));
+  let tr = track;
+  if (!tr) { const o = (Math.floor(h * 0.8) * w + Math.floor(w * 0.5)) * ch; tr = [data[o], data[o + 1], data[o + 2]]; } // the track below the runner
+  for (let y = Math.floor(h * y0); y < h * y1; y += S) for (let x = Math.floor(w * 0.08); x < w * 0.95; x += S) {
+    const o = (y * w + x) * ch, r = data[o], g = data[o + 1], b = data[o + 2];
+    if (Math.abs(r - tr[0]) + Math.abs(g - tr[1]) + Math.abs(b - tr[2]) < 60) continue;
+    if (g >= r + 12 && g - r < 60 && b >= r - 5 && g > 140) continue; // the pale track's own shades (stripes, shadow)
+    if (Math.abs(r - g) < 14 && Math.abs(g - b) < 14) continue; // grey road, white
+    if (b > 190 && r < 120) continue; // sky, water
+    if ((g > 200 && r < 130 && b < 150) || (r > 215 && g < 85 && b < 95)) continue; // gate panels
+    xs.push(x / w);
+  }
+  if (xs.length < 40) return null;
+  xs.sort((a, b) => a - b);
+  return xs[xs.length >> 1];
+}
